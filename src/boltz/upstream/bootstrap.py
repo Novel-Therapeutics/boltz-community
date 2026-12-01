@@ -50,6 +50,12 @@ class _Loader(importlib.machinery.SourceFileLoader):
 
     def exec_module(self, module):
         super().exec_module(module)
+        if module.__name__ == "boltz.data.parse.csv":
+            # Share corrected CSV conversion without changing engine pairing inputs.
+            def parse_csv(path, max_seqs=None):
+                return module._parse_csv(path, max_seqs, keep_paired_duplicates=False)
+
+            module.parse_csv = parse_csv
         if module.__name__ == "boltz.main":
             # Reuse the fork's affinity completeness check inside the
             # reference CLI and the standalone affinity leg.
@@ -147,6 +153,7 @@ class _CoreFinder(importlib.abc.MetaPathFinder):
                 )
             return importlib.util.spec_from_file_location(fullname, source)
         if fullname in (
+            "boltz.data.parse.csv",
             "boltz.model.models.boltz2",
             "boltz.data.feature.featurizerv2",
             "boltz_waste_levers",
@@ -162,7 +169,10 @@ class _CoreFinder(importlib.abc.MetaPathFinder):
 
 
 def install(stock: Path) -> None:
-    conflicts = set(contract()["numeric_modules"]) | {"boltz.data.feature.featurizerv2"}
+    conflicts = set(contract()["numeric_modules"]) | {
+        "boltz.data.parse.csv",
+        "boltz.data.feature.featurizerv2",
+    }
     if conflicts.intersection(sys.modules) or any(
         name.startswith("boltz.model.") for name in sys.modules
     ):
