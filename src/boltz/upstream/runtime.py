@@ -1,4 +1,4 @@
-"""Adapt launch/provenance only; original flags, profiles and math stay upstream."""
+"""Adapt launch/provenance; scoped input corrections are declared in the contract."""
 
 from __future__ import annotations
 
@@ -76,12 +76,16 @@ def adapt_engine(detail):
     def say(line, *args, **kwargs):
         if "mode off: stock — the stock CLI in a clean subprocess" in line:
             line = report.not_active_line(
-                "mode off: fork with pinned upstream numerical core; no optimization profile applied"
+                "mode off: fork with pinned upstream numerical core and reviewed input corrections; no optimization profile applied"
             )
         if line.startswith(f"{report.PREFIX} ACTIVE ") or line.startswith(
             f"{report.PREFIX} NOT ACTIVE: mode off:"
         ):
-            line += f" source_contract_sha256={detail['source_contract_sha256']}"
+            corrections = ",".join(item["id"] for item in detail["feature_corrections"])
+            line += (
+                f" source_contract_sha256={detail['source_contract_sha256']}"
+                f" input_corrections={corrections}"
+            )
         return original_say(line, *args, **kwargs)
 
     report.say = say

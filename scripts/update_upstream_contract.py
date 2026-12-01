@@ -47,7 +47,7 @@ def main():
         "Native package CLI delegates to the integrated fork launcher.",
         "Installed engine assets and pyproject resolve inside this distribution.",
         "Source proof identifies the fork and packaged numerical modules separately.",
-        "The core pin, flags, profiles, kernels and numerical source are preserved.",
+        "The reference numerical modules, core pin, flags, profiles and kernels are preserved; input corrections are declared separately.",
         "Worker failure accounting handles the fork writer's skipped-batch exception.",
         "Overlapped output preserves the fork's optional confidence and structure checks.",
         "The engine reserves its output root before either prediction route launches.",
@@ -56,6 +56,15 @@ def main():
         "The Python 3.14 runtime upgrade removes legacy PyTorch autocast fallbacks and preserves numerical pins.",
         "Source- and runtime-scoped sm_120 admission retains exact kernel bit checks; the fused OPM default uses a smaller shared-memory tile.",
         "On sm_120 the exact triangle block keeps the stock narrow bias projection while retaining fused Q/K/V/gate projections and epilogue.",
+        "MSA deletion features use the reviewed msa-deletions-v1 derivative of reference pairing in all engine modes and affinity.",
+    ]
+    current["feature_corrections"] = [
+        {
+            "id": "msa-deletions-v1",
+            "function": "boltz.data.feature.featurizerv2.construct_paired_msa",
+            "source": "upstream/msa_features.py",
+            "upstream_pr": "https://github.com/jwohlwend/boltz/pull/734",
+        }
     ]
     contract_path.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n")
     print("Recorded integrated engine, assets and fork source identities")
