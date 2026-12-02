@@ -4,7 +4,7 @@
     "Native package CLI delegates to the integrated fork launcher.",
     "Installed engine assets and pyproject resolve inside this distribution.",
     "Source proof identifies the fork and packaged numerical modules separately.",
-    "The core pin, flags, profiles, kernels and numerical source are preserved.",
+    "The reference numerical modules, core pin, flags, profiles and kernels are preserved; input corrections are declared separately.",
     "Worker failure accounting handles the fork writer's skipped-batch exception.",
     "Overlapped output preserves the fork's optional confidence and structure checks.",
     "The engine reserves its output root before either prediction route launches.",
@@ -12,7 +12,8 @@
     "The off route accounts for named writer failures without abandoning successful records.",
     "The Python 3.14 runtime upgrade removes legacy PyTorch autocast fallbacks and preserves numerical pins.",
     "Source- and runtime-scoped sm_120 admission retains exact kernel bit checks; the fused OPM default uses a smaller shared-memory tile.",
-    "On sm_120 the exact triangle block keeps the stock narrow bias projection while retaining fused Q/K/V/gate projections and epilogue."
+    "On sm_120 the exact triangle block keeps the stock narrow bias projection while retaining fused Q/K/V/gate projections and epilogue.",
+    "MSA deletion features use the reviewed msa-deletions-v1 derivative of reference pairing in all engine modes and affinity."
   ],
   "engine_files": {
     "LICENSE": "8fb5aa0df77ed9762b84c7acd3f810080de64d8781335c25a93c3c054a6aa53a",
@@ -119,6 +120,14 @@
     "writer.py": "9511f869c8544f90b33467bd5a108890aa5e1e9f837f426cd76beb9148b646de",
     "xfer.py": "57c75f032a105ddf64681dd91eafc8fd683fd39843c4ab4b887579eaa10cfb72"
   },
+  "feature_corrections": [
+    {
+      "function": "boltz.data.feature.featurizerv2.construct_paired_msa",
+      "id": "msa-deletions-v1",
+      "source": "upstream/msa_features.py",
+      "upstream_pr": "https://github.com/jwohlwend/boltz/pull/734"
+    }
+  ],
   "fork_files": {
     "__init__.py": "a2369445ea40f46e397e67c1384b472cac294fc61ab7372de5b23eae3a0c1e07",
     "_anthropic_engine/__init__.py": "36db5fce6e29f4c4d51fe35d1d4230f2d78bc6f5c9f030ec5d3b79e570e7ee48",
@@ -174,8 +183,8 @@
     "data/crop/boltz.py": "6e5a0ff6f93a726288678cd9a0ed3821785ba2e488105bca6f1054a0b1034071",
     "data/crop/cropper.py": "0460e017035550fc8166f72a9c9c0fc87fc87d9d4d018099fca3306d07f81cae",
     "data/feature/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "data/feature/featurizer.py": "edf945ec8908181723fe3cd5189207cf3164d94b036cc8545289d55c96ff48f8",
-    "data/feature/featurizerv2.py": "45fda029650101240e8af321699d29f35eefb41c1b17ddff8084fc1689099d36",
+    "data/feature/featurizer.py": "ee9280aa9aeaf49f8906135195485b8b6803f390019386ab31dc8951e580c8b1",
+    "data/feature/featurizerv2.py": "fb8320b7adac423e3ea81d498dcb0540a8b41d6bfa6689d71d262942b6b1d316",
     "data/feature/symmetry.py": "253d2cf03ef5a71ff8ae4434560c1d100b1b633b3aee5326a0776b16483549f3",
     "data/filter/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "data/filter/dynamic/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -282,11 +291,12 @@
     "upstream/__init__.py": "cb24737d484ed7e126729a82bd01f14b110a2f498dca8e8dfdeda1e9335be4f6",
     "upstream/__main__.py": "ec428a0a4cb20dfff18d98989480f490e36bfe1fc1d74d002892c8c1281aa9a9",
     "upstream/blackwell.py": "11cb1d6419ef0c13f3ca1ed057afeeea24b188695c75cbcfa69c239d4c669778",
-    "upstream/bootstrap.py": "1ed24edf5108676b4cddf2a0e5424a6acf9b81f84c1261e01a70fed3a86cd97a",
-    "upstream/contract.py": "e1a8bf62b1ff0ecb123e43e506aec269337e12b26405051356fbecc50b82a1af",
+    "upstream/bootstrap.py": "6992d231f17fad529b226bf7db324c6485cac1b7a35a9f02ca0e17d237299858",
+    "upstream/contract.py": "4abf96b6f098a2137abc7a563d2ee26a7d0504824eb9ea2ffcfab7ac88399384",
+    "upstream/msa_features.py": "2008d09ff61cb9ece596c5170a834f5924df57811f2550869b0d504fcf2bc274",
     "upstream/output.py": "e14f92c5536c9d5cfbf685297f7ec9e5ee697631414800de379e933cb905ddf7",
-    "upstream/runtime.py": "a3df1361eeb338cba42349d7e616183d607dc6657488b5ae2e268f956fca5ef6",
-    "upstream/stock_pred.py": "00bb32a0311949ede6f90ddd5de7b8c14e87177211de05f36cbb6e8056ffac2e",
+    "upstream/runtime.py": "afc5b74a00257d7781a8e76bb3a79f3015039cf0fe0b1ca87bd625a143b03c71",
+    "upstream/stock_pred.py": "85db33daf41b621e66bfaa9fc358746810fd3037dec40803b4fe6a4ff7accb75",
     "upstream/worker_launch.py": "74a876638f18f77c8a52fec678fe4bc19f2f732a27d7e2f17626fbb1fff3d4ed",
     "xpu.py": "fbf4738284e492b9f8d5d6656afc3c86e2c27cba5f086d5b782f6f36cac708b6"
   },

@@ -5,7 +5,11 @@ This opt-in entrypoint runs the **original** `boltz2_opt` engine at
 worker, kernel selection, hardware admission, census and exit rules to that
 engine, with the scoped Blackwell adaptations documented below. Launch it through
 `boltz2-opt` or `python -m boltz2_opt`.
-The fork's regular entrypoint is `boltz predict`.
+The fork's regular entrypoint is `boltz predict`. Both entrypoints correct MSA
+deletion features as described in [MSA deletion inputs](msa-deletions.md).
+The engine records this reviewed input correction as `msa-deletions-v1`; its
+reference numerical modules remain pinned. Historical prediction comparisons
+below predate this input correction and do not qualify the corrected inputs.
 
 The engine, worker, optimization levers and required reference numerical source
 are included in the boltz-community distribution. Install the separately distributed
@@ -89,10 +93,15 @@ Within the explicitly selected engine process:
   self-bonds still apply in the engine.
 - The fork's independent FlashPairformer route, MSA hoists and denoiser cache are
   bypassed. Their upstream counterparts are selected by the original profile.
-- Original CSV/A3M parsing and MSA pairing are restored. This bypasses the
+- Pinned CSV/A3M parsing and historical MSA pairing are retained, with the
+  explicit `msa-deletions-v1` correction: each sequence's deletion range is
+  sliced from the complete chain array. The corrected pairing function is a
+  separately reviewed derivative; the original reference files and hashes are
+  unchanged. This applies in `off`, `exact`, `fast`, `big` and affinity.
+  The historical pairing behavior bypasses the
   fork's paired-duplicate retention, pairing bookkeeping correction, UniRef
   pairing-key behavior and query-trimming fallback. These change model inputs;
-  preserving them would change the tensors the engine receives. The shared input
+  preserving them would change other tensors the engine receives. The shared input
   pipeline preserves per-chain modifications and cyclic settings; automatic MSA
   generation requests pairing only for distinct protein sequences, including when
   chemistry splits one sequence into multiple entities. mmCIF output shares
@@ -246,8 +255,9 @@ it cannot establish that every kernel will execute successfully.
 
 Keep this path opt-in. Normal fork execution retains its existing fixes; globally
 reverting them would change users' input processing and sampling. The compatible
-path deliberately restores original MSA semantics, precision, chunking and affinity
-selection. Template, ligand/cropped-constraint and invalid-input behavior, H100
+path retains historical pairing, precision, chunking and affinity selection,
+with the explicit MSA deletion-input correction described above.
+Template, ligand/cropped-constraint and invalid-input behavior, H100
 native paths, multiple GPUs and multi-input persistent-worker reuse need their
 own qualification before claiming full coverage. Affinity child startup is CPU-tested;
 affinity predictions, alternative checkpoints and Boltz-1 are not qualified here.

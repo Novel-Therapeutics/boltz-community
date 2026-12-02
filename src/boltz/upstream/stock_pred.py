@@ -98,7 +98,7 @@ def main(argv=None):
         print("[boltz2-opt] NOT ACTIVE: " + "; ".join(proof["problems"]), flush=True)
         return stock_pred.EXIT_NOT_STOCK
     print(
-        f"[boltz2-opt] verified fork {detail['version']} with pinned upstream numerical core "
+        f"[boltz2-opt] verified fork {detail['version']} with pinned upstream numerical core and reviewed input corrections "
         f"source_contract_sha256={detail['source_contract_sha256']}",
         flush=True,
     )
