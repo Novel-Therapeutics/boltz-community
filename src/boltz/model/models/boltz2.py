@@ -39,6 +39,7 @@ from boltz.model.modules.trunkv2 import (
     TemplateModule,
     TemplateV2Module,
 )
+from boltz.model.modules.utils import capture_rng_state, restore_rng_state
 from boltz.model.optim.ema import EMA
 from boltz.model.optim.scheduler import AlphaFoldLRScheduler
 
@@ -1097,6 +1098,16 @@ class Boltz2(LightningModule):
             for validator in self.validator_mapper.values():
                 # This will aggregate, compute and log all metrics
                 validator.on_epoch_end(model=self)
+
+    def on_predict_batch_start(
+        self, batch: Any, batch_idx: int, dataloader_idx: int = 0
+    ) -> None:
+        # Sample every input from the random state the first input starts in, so an
+        # input's result does not depend on the inputs predicted before it
+        if batch_idx == 0:
+            self.first_input_rng_state = capture_rng_state()
+        else:
+            restore_rng_state(self.first_input_rng_state)
 
     def predict_step(self, batch: Any, batch_idx: int, dataloader_idx: int = 0) -> dict:
         try:
