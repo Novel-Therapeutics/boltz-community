@@ -71,6 +71,8 @@ from boltz.data.parse.a3m import parse_a3m
 assert Path(csv.__file__).resolve() == reference.parents[1] / "data/parse/csv.py"
 assert any("boltz.data.parse.csv.parse_csv" in entry for entry in detail["function_overlays"])
 assert "boltz.data.parse.csv" not in detail["numeric_overlays"]
+correction = next(c for c in detail["feature_corrections"] if c["id"] == "csv-sequence-text-v1")
+assert correction["source"] == "data/parse/csv.py"
 
 root = Path(sys.argv[1])
 path = root / "msa.csv"

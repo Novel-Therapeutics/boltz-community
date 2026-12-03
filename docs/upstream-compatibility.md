@@ -5,7 +5,11 @@ This opt-in entrypoint runs the **original** `boltz2_opt` engine at
 worker, kernel selection, hardware admission, census and exit rules to that
 engine, with the scoped Blackwell adaptations documented below. Launch it through
 `boltz2-opt` or `python -m boltz2_opt`.
-The fork's regular entrypoint is `boltz predict`.
+The fork's regular entrypoint is `boltz predict`. Both entrypoints correct MSA
+deletion features as described in [MSA deletion inputs](msa-deletions.md).
+The engine records this reviewed input correction as `msa-deletions-v1`; its
+reference numerical modules remain pinned. Historical prediction comparisons
+below predate this input correction and do not qualify the corrected inputs.
 
 The engine, worker, optimization levers and required reference numerical source
 are included in the boltz-community distribution. Install the separately distributed
@@ -92,14 +96,20 @@ Within the explicitly selected engine process:
   self-bonds still apply in the engine.
 - The fork's independent FlashPairformer route, MSA hoists and denoiser cache are
   bypassed. Their upstream counterparts are selected by the original profile.
-- Original A3M parsing, CSV deduplication and MSA pairing are restored. This bypasses the
+- Pinned A3M parsing, CSV deduplication and historical MSA pairing are retained,
+  with the explicit `msa-deletions-v1` correction: each sequence's deletion range
+  is sliced from the complete chain array. The corrected pairing function is a
+  separately reviewed derivative; the original reference files and hashes are
+  unchanged. This applies in `off`, `exact`, `fast`, `big` and affinity.
+  The historical pairing behavior bypasses the
   fork's paired-duplicate retention, pairing bookkeeping correction, UniRef
   pairing-key behavior and query-trimming fallback. These change model inputs;
-  preserving them would change the tensors the engine receives. Both native and
+  preserving them would change other tensors the engine receives. Both native and
   engine CSV parsing preserve NA-like sequence text and skip empty or whitespace
   cells. Sequence text bypasses missing-value recognition, including pandas 3.1's
   filtering after converters; keys use the installed pandas parser's default
-  missing-value set and unchanged type inference. This correction applies to custom and server-generated
+  missing-value set and unchanged type inference. This `csv-sequence-text-v1`
+  correction applies to custom and server-generated
   CSV MSAs; inputs that formerly failed or were recorded as skipped can now be
   processed. Exact CPU MSA-array comparisons cover previously accepted inputs,
   including server-generated CSV shapes, so their cached processed MSAs retain
@@ -257,11 +267,11 @@ it cannot establish that every kernel will execute successfully.
 
 Keep this path opt-in. Normal fork execution retains its existing fixes; globally
 reverting them would change users' input processing and sampling. The compatible
-path restores original MSA pairing and deduplication, precision, chunking and affinity
-selection, with the CSV conversion correction described above. That correction
-has a new source-contract identity and CPU parser evidence; the historical GPU
-receipts below remain evidence for their recorded sources. Template,
-ligand/cropped-constraint and invalid-input behavior, H100
+path retains historical pairing, precision, chunking and affinity selection,
+with the explicit MSA deletion-input and CSV conversion corrections described
+above. The CSV correction has a new source-contract identity and CPU parser
+evidence; historical GPU receipts remain evidence for their recorded sources.
+Template, ligand/cropped-constraint and invalid-input behavior, H100
 native paths, multiple GPUs and multi-input persistent-worker reuse need their
 own qualification before claiming full coverage. Affinity child startup is CPU-tested;
 affinity predictions, alternative checkpoints and Boltz-1 are not qualified here.

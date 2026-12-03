@@ -100,7 +100,9 @@ class _Loader(importlib.machinery.SourceFileLoader):
                 "boltz.upstream._reference_features",
                 self.stock / "boltz/data/feature/featurizerv2.py",
             )
-            module.construct_paired_msa = reference.construct_paired_msa
+            from .msa_features import corrected_pairing
+
+            module.construct_paired_msa = corrected_pairing(reference)
             # The reference potentials do not understand the fork's new
             # guidance-only priors or intra-chain connection ranges.
             module.process_residue_constraint_features = (

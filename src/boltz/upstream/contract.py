@@ -78,11 +78,12 @@ def prepare() -> tuple[Path, Path, dict]:
             json.dumps(c["fork_files"], sort_keys=True).encode()
         ).hexdigest(),
         "numeric_overlays": c["numeric_modules"],
+        "feature_corrections": c["feature_corrections"],
         "function_overlays": [
             "boltz.data.parse.csv.parse_csv (shared CSV conversion; engine deduplication)",
             "boltz.model.models.boltz2.Boltz2.forward",
             "boltz.model.models.boltz2.Boltz2.predict_step (structure checks)",
-            "boltz.data.feature.featurizerv2.construct_paired_msa",
+            "boltz.data.feature.featurizerv2.construct_paired_msa (msa-deletions-v1)",
             "boltz.data.feature.featurizerv2.process_residue_constraint_features",
             "boltz.data.feature.featurizerv2.process_chain_feature_constraints",
             "boltz.main.filter_inputs_affinity (fork completeness check)",
