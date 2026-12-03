@@ -48,7 +48,7 @@ def main():
         "Installed engine assets and pyproject resolve inside this distribution.",
         "Source proof identifies the fork and packaged numerical modules separately.",
         "Reference artifacts, core pin, flags, profiles, kernels and model numerical source are preserved.",
-        "CSV parsing shares the fork's sequence-only string conversion while retaining original engine deduplication.",
+        "CSV parsing shares the fork's sequence text preservation and default key NA rules while retaining original engine deduplication.",
         "Worker failure accounting handles the fork writer's skipped-batch exception.",
         "Overlapped output preserves the fork's optional confidence and structure checks.",
         "The engine reserves its output root before either prediction route launches.",

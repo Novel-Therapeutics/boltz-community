@@ -97,8 +97,9 @@ Within the explicitly selected engine process:
   pairing-key behavior and query-trimming fallback. These change model inputs;
   preserving them would change the tensors the engine receives. Both native and
   engine CSV parsing preserve NA-like sequence text and skip empty or whitespace
-  cells, using string conversion only for the sequence column. Taxonomy-key
-  inference stays unchanged. This correction applies to custom and server-generated
+  cells. Sequence text bypasses missing-value recognition, including pandas 3.1's
+  filtering after converters; keys use the installed pandas parser's default
+  missing-value set and unchanged type inference. This correction applies to custom and server-generated
   CSV MSAs; inputs that formerly failed or were recorded as skipped can now be
   processed. Exact CPU MSA-array comparisons cover previously accepted inputs,
   including server-generated CSV shapes, so their cached processed MSAs retain

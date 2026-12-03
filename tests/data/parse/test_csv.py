@@ -1,6 +1,10 @@
 """Tests for boltz.data.parse.csv — parse_csv."""
 
+import csv
+from io import StringIO
+
 import numpy as np
+import pandas as pd
 import pytest
 
 from boltz.data import const
@@ -140,3 +144,35 @@ def test_required_columns(tmp_path, content):
     path.write_text(content)
     with pytest.raises(ValueError, match="Invalid CSV format"):
         parse_csv(path)
+
+
+@pytest.mark.parametrize(
+    "keys", [None, ["123", "456"], ["123", "NA", "", "-1"], ["", "NA", "NULL"]]
+)
+def test_default_key_inference_is_preserved(tmp_path, monkeypatch, keys):
+    """Keep the exact pandas key Series while preserving every sequence cell."""
+    from pandas._libs.parsers import STR_NA_VALUES
+
+    if keys is None:
+        keys = sorted(STR_NA_VALUES)
+    stream = StringIO()
+    writer = csv.writer(stream)
+    writer.writerow(["sequence", "key"])
+    sequences = ["NA", "NAN", "NaN", "nan", "NULL", ""]
+    rows = [(sequences[i % len(sequences)], key) for i, key in enumerate(keys)]
+    writer.writerows(rows)
+    path = tmp_path / "msa.csv"
+    path.write_text(stream.getvalue())
+    expected = pd.read_csv(path)["key"]
+    read_csv = pd.read_csv
+    captured = []
+
+    def capture_csv(*args, **kwargs):
+        result = read_csv(*args, **kwargs)
+        captured.append(result.copy())
+        return result
+
+    monkeypatch.setattr(pd, "read_csv", capture_csv)
+    parse_csv(path)
+    pd.testing.assert_series_equal(captured[0]["key"], expected)
+    assert captured[0]["sequence"].tolist() == [sequence for sequence, _ in rows]

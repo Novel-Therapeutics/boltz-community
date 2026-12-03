@@ -37,8 +37,16 @@ def _parse_csv(
     keep_paired_duplicates: bool,
 ) -> MSA:
     """Parse CSV records with the caller's paired-sequence duplicate policy."""
-    # Read file
-    data = pd.read_csv(path, converters={"sequence": str})
+    from pandas._libs.parsers import STR_NA_VALUES
+
+    # Pandas 3.1 applies NA filtering after converters. Preserve sequence text
+    # while retaining this pandas version's default missing-value rules for keys.
+    data = pd.read_csv(
+        path,
+        converters={"sequence": str},
+        keep_default_na=False,
+        na_values={"key": set(STR_NA_VALUES)},
+    )
 
     # Check columns
     if tuple(sorted(data.columns)) != ("key", "sequence"):
