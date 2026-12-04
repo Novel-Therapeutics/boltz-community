@@ -14,6 +14,9 @@ Community-maintained fork of [Boltz](https://github.com/jwohlwend/boltz) with bu
 - Requires Python 3.11+ and PyTorch 2.10+. CPU CI tests Python 3.11 with PyTorch 2.10.0 and Python 3.14 with PyTorch 2.10.0 and 2.15.0. Compatible with Lightning 2.6+
 
 **Bug fixes:**
+- Fixed MSA deletion features losing homolog insertion counts in native Boltz-1/Boltz-2 and the experimental engine ([#53](https://github.com/Novel-Therapeutics/boltz-community/pull/53), adapted from upstream [#734](https://github.com/jwohlwend/boltz/pull/734))
+- Fixed CSV MSAs treating sequence text such as `NA` as missing values, including pandas 3.1 and engine parsing ([#54](https://github.com/Novel-Therapeutics/boltz-community/pull/54), adapted from upstream [#735](https://github.com/jwohlwend/boltz/pull/735))
+- Fixed default mmCIF/PDB parsing crashing when computing chain interfaces ([#55](https://github.com/Novel-Therapeutics/boltz-community/pull/55), upstream [#738](https://github.com/jwohlwend/boltz/pull/738))
 - Fixed identical-sequence chains losing distinct modifications or cyclic settings, including MSA generation and mmCIF output ([#51](https://github.com/Novel-Therapeutics/boltz-community/pull/51), adapted from upstream [#728](https://github.com/jwohlwend/boltz/pull/728))
 - Fixed Boltz-1 training configurations pointing to a nonexistent model module ([#50](https://github.com/Novel-Therapeutics/boltz-community/pull/50), upstream [#726](https://github.com/jwohlwend/boltz/pull/726))
 - Fixed PDB `CONECT` serials when atoms are missing and `TER` records for noncontiguous chain IDs ([#40](https://github.com/Novel-Therapeutics/boltz-community/pull/40))
@@ -115,6 +118,9 @@ boltz-community builds on [Boltz](https://github.com/jwohlwend/boltz) by Jeremy 
 
 Thanks to everyone whose code, upstream PRs or reports are in this fork:
 
+- [@strawberryHunter](https://github.com/strawberryHunter): MSA deletion-feature correction
+- [@Kulraj69](https://github.com/Kulraj69): CSV MSA sequence parsing
+- [@shnksi](https://github.com/shnksi): mmCIF/PDB interface computation fix
 - [@SaifSyed08](https://github.com/SaifSyed08): chain modification/cyclic grouping and training configuration targets
 - [Anthropic](https://github.com/anthropics/uplifting-biomolecular-modeling) and the upstream optimization-kit contributors: the original Boltz-2 optimization engine, FlashPairformer kernels and shared `opt_core` provider, released under Apache-2.0. Their copyright, licensing and third-party notices are preserved with the packaged engine.
 - [Richard Shuai (@richardshuai-ant)](https://github.com/richardshuai-ant): [initial public release](https://github.com/anthropics/uplifting-biomolecular-modeling/commit/f4f62fa6592ae4938d49b1757bea0cfeff9f468e) of Anthropic's model-optimization kits.
@@ -183,9 +189,11 @@ boltz2-opt pred --mode exact --input complex.yaml --out_dir output_exact --seed 
 ```
 
 Use a fresh output directory. The engine preserves the upstream profiles'
-precision, input processing and runtime gates; its `off` baseline also uses the
-original numerical path. Its `fast` and `big` profiles change numerical results
-and can reduce accuracy on individual targets. The Blackwell bitwise results
+precision and runtime gates, with the MSA input corrections above applied to all
+profiles. Its `off` baseline also uses the original numerical path. Recorded
+Blackwell comparisons predate these input corrections. Its `fast` and `big`
+profiles change numerical results and can reduce accuracy on individual targets.
+The Blackwell bitwise results
 above apply to the recorded PyTorch 2.12.0+cu130 stack, not every currently
 installable dependency combination. Optimized profiles have not been qualified
 on PyTorch 2.15. See [runtime requirements, behavioral differences and validation](docs/upstream-compatibility.md)
