@@ -218,7 +218,7 @@
     "data/parse/a3m.py": "f1e9b0b60e12ff17aa5cdf95a4ba2f1cfbaa7551f134f4e06ffab414752f7380",
     "data/parse/csv.py": "e69f145e230ca35e2ed55cbb6442d49468eff33b8036dcc5bacbeb42e05cb78e",
     "data/parse/fasta.py": "5bb98ba784a80187038b325af2a6e068ee3587aa706406093b2b885120b08c92",
-    "data/parse/mmcif.py": "55fd4736117ab24369de5d8be6fce42a2cb09f2643135bc7af3b42daafd26bef",
+    "data/parse/mmcif.py": "e332f191e23a7a5b52625c887793fb949fdb5487d9d215823be55cd527bc4884",
     "data/parse/mmcif_with_constraints.py": "db9d36073cf718449835783fea2c0ddaf6ae036d8858caa4155e7fd0ae1b8768",
     "data/parse/pdb.py": "5d50a62f86eec1dfa41fb8e9d649bb8d40f8dee22f98565399fcaca63bd4c47e",
     "data/parse/schema.py": "d93f5d1189291bf3aa0bf55ac57032a27775915f558d40e838a012eb90400c4c",

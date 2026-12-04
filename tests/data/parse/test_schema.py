@@ -589,6 +589,51 @@ END
         assert len(target.record.templates or []) == 1
         assert list(target.templates or {}) == ["template"]
 
+    @pytest.mark.parametrize("file_format", ["pdb", "cif"])
+    def test_template_interfaces_remain_disabled(
+        self, tmp_path, monkeypatch, file_format
+    ):
+        """Real template parsing preserves the opt-out even for contacting chains."""
+        from boltz.data.parse import schema
+
+        from .test_mmcif_parser import _make_ala_mol, _write_dimer_files
+
+        path = _write_dimer_files(tmp_path)[file_format]
+        parser_name = "parse_pdb" if file_format == "pdb" else "parse_mmcif"
+        parser = getattr(schema, parser_name)
+        captured = []
+
+        def capture(*args, **kwargs):
+            parsed = parser(*args, **kwargs)
+            captured.append((kwargs["compute_interfaces"], parsed))
+            return parsed
+
+        monkeypatch.setattr(schema, parser_name, capture)
+        target = schema.parse_boltz_schema(
+            tmp_path / "input.yaml",
+            {
+                "version": 1,
+                "sequences": [
+                    {"protein": {"id": "A", "sequence": "A", "msa": "empty"}}
+                ],
+                "templates": [{file_format: str(path), "chain_id": "A"}],
+            },
+            ccd={"ALA": _make_ala_mol()},
+            boltz_2=True,
+        )
+
+        assert len(captured) == 1
+        flag, parsed = captured[0]
+        assert flag is False
+        assert len(parsed.data.chains) == 2
+        assert parsed.info.num_interfaces == 0
+        assert parsed.data.interfaces.tolist() == []
+        assert len(target.record.templates) == 1
+        template = target.templates[path.stem]
+        assert len(template.chains) == 2
+        assert template.residues["name"].tolist() == ["ALA", "ALA"]
+        assert template.interfaces.tolist() == []
+
 
 class TestAffinityParsing:
     """Repeated ligand copies should remain valid affinity inputs."""

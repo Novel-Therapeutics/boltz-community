@@ -53,6 +53,42 @@ def test_bootstrap_import_does_not_import_torch():
     subprocess.run([sys.executable, "-c", program], check=True)
 
 
+def test_engine_uses_shared_interface_parsers(tmp_path):
+    """Engine bootstrap uses the fixed library parsers without a numeric overlay."""
+    program = r"""
+from pathlib import Path
+import runpy
+import sys
+from boltz.upstream.bootstrap import install
+from boltz.upstream.contract import prepare
+
+_, reference, detail = prepare()
+install(reference)
+from boltz.data.parse import mmcif, pdb, schema
+
+fork = reference.parents[1]
+for module in (mmcif, pdb, schema):
+    relative = module.__name__.replace("boltz.", "", 1).replace(".", "/") + ".py"
+    assert Path(module.__file__).resolve() == fork / relative
+    assert module.__name__ not in detail["numeric_overlays"]
+assert pdb.parse_mmcif is mmcif.parse_mmcif
+assert schema.parse_mmcif is mmcif.parse_mmcif
+assert schema.parse_pdb is pdb.parse_pdb
+
+helpers = runpy.run_path(sys.argv[1])
+paths = helpers["_write_dimer_files"](Path(sys.argv[2]))
+for extension, parse in (("cif", mmcif.parse_mmcif), ("pdb", pdb.parse_pdb)):
+    parsed = parse(str(paths[extension]), mols={"ALA": helpers["_make_ala_mol"]()}, use_assembly=False)
+    assert len(parsed.data.chains) == 2
+    assert parsed.data.interfaces.tolist() == [(0, 1)]
+    assert parsed.info.num_interfaces == 1
+"""
+    helpers = Path(__file__).parent / "data/parse/test_mmcif_parser.py"
+    subprocess.run(
+        [sys.executable, "-c", program, str(helpers), str(tmp_path)], check=True
+    )
+
+
 def test_engine_csv_conversion_and_reference_parity(tmp_path):
     """Actual engine imports share conversion and retain historical deduplication."""
     program = r"""
