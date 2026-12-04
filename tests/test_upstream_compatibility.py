@@ -36,6 +36,10 @@ def test_reference_core_inventory():
     c = source_contract.contract()
     assert len(c["stock_files"]) == 18
     assert "boltz.model.layers.pairformer" in c["numeric_modules"]
+    assert "boltz.data.parse.csv" not in c["numeric_modules"]
+    assert c["stock_files"]["boltz/data/parse/csv.py"] == (
+        "1dcabcac95b69e37336a112bf237ddfe8fb3c4b68d4a0277608a02f6cac8aa9c"
+    )
     for name in c["numeric_modules"]:
         assert name.replace(".", "/") + ".py" in c["stock_files"]
     # Original forward is loaded separately; it must be in the same wheel.
@@ -47,6 +51,78 @@ def test_bootstrap_import_does_not_import_torch():
         "import sys; import boltz.upstream.bootstrap; assert 'torch' not in sys.modules"
     )
     subprocess.run([sys.executable, "-c", program], check=True)
+
+
+def test_engine_csv_conversion_and_reference_parity(tmp_path):
+    """Actual engine imports share conversion and retain historical deduplication."""
+    program = r"""
+import importlib.util
+from pathlib import Path
+import sys
+import numpy as np
+from boltz.upstream.bootstrap import install
+from boltz.upstream.contract import prepare
+
+_, reference, detail = prepare()
+install(reference)
+assert "torch" not in sys.modules
+from boltz.data.parse import csv
+from boltz.data.parse.a3m import parse_a3m
+assert Path(csv.__file__).resolve() == reference.parents[1] / "data/parse/csv.py"
+assert any("boltz.data.parse.csv.parse_csv" in entry for entry in detail["function_overlays"])
+assert "boltz.data.parse.csv" not in detail["numeric_overlays"]
+correction = next(c for c in detail["feature_corrections"] if c["id"] == "csv-sequence-text-v1")
+assert correction["source"] == "data/parse/csv.py"
+
+root = Path(sys.argv[1])
+path = root / "msa.csv"
+a3m = root / "msa.a3m"
+def equal(actual, expected):
+    for field in ("residues", "deletions", "sequences"):
+        np.testing.assert_array_equal(getattr(actual, field), getattr(expected, field))
+
+for sequence in ("NA", "NAN", "NaN", "nan", "NULL", "aACdd-D"):
+    path.write_text(f"sequence,key\n{sequence},\n")
+    a3m.write_text(f">query\n{sequence}\n")
+    equal(csv.parse_csv(path), parse_a3m(a3m, taxonomy=None))
+
+path.write_text('sequence,key\n,123\n"",456\n   ,789\n ACD ,123\nACD,456\nacD,\nEFG,\nHIK,\n')
+assert csv.parse_csv(path, max_seqs=2).sequences.tolist() == [
+    (0, 123, 0, 3, 0, 0), (1, -1, 3, 6, 0, 0)
+]
+path.write_text("sequence,key\nNA,123\nACD,\nEFG,NA\nHIK,-1\n")
+assert csv.parse_csv(path).sequences["taxonomy"].tolist() == [123, -1, -1, -1]
+for content in ("residues,key\nACD,\n", "sequence\nACD\n", "sequence,key,extra\nACD,,x\n"):
+    path.write_text(content)
+    try:
+        csv.parse_csv(path)
+    except ValueError as error:
+        assert "Invalid CSV format" in str(error)
+    else:
+        raise AssertionError("invalid columns accepted")
+
+# Reference source remains immutable and supplies the pre-correction oracle.
+spec = importlib.util.spec_from_file_location("original_csv", reference / "boltz/data/parse/csv.py")
+original = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(original)
+corpus = [
+    "sequence,key\nACD,\nEFG,\n",
+    "key,sequence\n0,ACD\n1,A-CD\n2,EFG\n,EFG\n",
+    'sequence,key\n" aACdd-D ",123\nEfgF,\nHIK,NA\n',
+    "sequence,key\nACD,123\nACD,456\nACD,\nacD,\nEFG,\nHIK,\n",
+]
+for content in corpus:
+    path.write_text(content)
+    for limit in (None, 1, 2, 10):
+        equal(csv.parse_csv(path, max_seqs=limit), original.parse_csv(path, max_seqs=limit))
+
+# The original CLI captures the wrapper, rather than the native duplicate policy.
+from boltz import main
+assert main.parse_csv is csv.parse_csv
+path.write_text("sequence,key\nACD,123\nACD,456\nEFG,\n")
+assert main.parse_csv(path).sequences["taxonomy"].tolist() == [123, -1]
+"""
+    subprocess.run([sys.executable, "-c", program, str(tmp_path)], check=True)
 
 
 def test_late_install_refused(monkeypatch, tmp_path):

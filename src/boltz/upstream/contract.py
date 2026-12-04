@@ -80,6 +80,7 @@ def prepare() -> tuple[Path, Path, dict]:
         "numeric_overlays": c["numeric_modules"],
         "feature_corrections": c["feature_corrections"],
         "function_overlays": [
+            "boltz.data.parse.csv.parse_csv (shared CSV conversion; engine deduplication)",
             "boltz.model.models.boltz2.Boltz2.forward",
             "boltz.model.models.boltz2.Boltz2.predict_step (structure checks)",
             "boltz.data.feature.featurizerv2.construct_paired_msa (msa-deletions-v1)",

@@ -5,6 +5,7 @@
     "Installed engine assets and pyproject resolve inside this distribution.",
     "Source proof identifies the fork and packaged numerical modules separately.",
     "The reference numerical modules, core pin, flags, profiles and kernels are preserved; input corrections are declared separately.",
+    "CSV parsing preserves sequence text and default key NA rules, retaining original engine deduplication.",
     "Worker failure accounting handles the fork writer's skipped-batch exception.",
     "Overlapped output preserves the fork's optional confidence and structure checks.",
     "The engine reserves its output root before either prediction route launches.",
@@ -126,6 +127,12 @@
       "id": "msa-deletions-v1",
       "source": "upstream/msa_features.py",
       "upstream_pr": "https://github.com/jwohlwend/boltz/pull/734"
+    },
+    {
+      "function": "boltz.data.parse.csv.parse_csv",
+      "id": "csv-sequence-text-v1",
+      "source": "data/parse/csv.py",
+      "upstream_pr": "https://github.com/jwohlwend/boltz/pull/735"
     }
   ],
   "fork_files": {
@@ -209,7 +216,7 @@
     "data/pad.py": "3b808638e7394f016eb9678fee12a330822c96375f2e3f9526d5d07955c5c7cb",
     "data/parse/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "data/parse/a3m.py": "f1e9b0b60e12ff17aa5cdf95a4ba2f1cfbaa7551f134f4e06ffab414752f7380",
-    "data/parse/csv.py": "0f9fdae7a85aae04fd7b713e0b632f932543331929e141d32dcddc74161b9ff4",
+    "data/parse/csv.py": "e69f145e230ca35e2ed55cbb6442d49468eff33b8036dcc5bacbeb42e05cb78e",
     "data/parse/fasta.py": "5bb98ba784a80187038b325af2a6e068ee3587aa706406093b2b885120b08c92",
     "data/parse/mmcif.py": "55fd4736117ab24369de5d8be6fce42a2cb09f2643135bc7af3b42daafd26bef",
     "data/parse/mmcif_with_constraints.py": "db9d36073cf718449835783fea2c0ddaf6ae036d8858caa4155e7fd0ae1b8768",
@@ -291,8 +298,8 @@
     "upstream/__init__.py": "cb24737d484ed7e126729a82bd01f14b110a2f498dca8e8dfdeda1e9335be4f6",
     "upstream/__main__.py": "ec428a0a4cb20dfff18d98989480f490e36bfe1fc1d74d002892c8c1281aa9a9",
     "upstream/blackwell.py": "11cb1d6419ef0c13f3ca1ed057afeeea24b188695c75cbcfa69c239d4c669778",
-    "upstream/bootstrap.py": "6992d231f17fad529b226bf7db324c6485cac1b7a35a9f02ca0e17d237299858",
-    "upstream/contract.py": "4abf96b6f098a2137abc7a563d2ee26a7d0504824eb9ea2ffcfab7ac88399384",
+    "upstream/bootstrap.py": "81ebccf307ef781eb78ba754201392ac9e96b2958e8a97c5762e3b802e0713eb",
+    "upstream/contract.py": "3ba1ec7ee4a83060d2799d6982b2e4d7db914b3db8e461742b13a607c36d431a",
     "upstream/msa_features.py": "2008d09ff61cb9ece596c5170a834f5924df57811f2550869b0d504fcf2bc274",
     "upstream/output.py": "e14f92c5536c9d5cfbf685297f7ec9e5ee697631414800de379e933cb905ddf7",
     "upstream/runtime.py": "afc5b74a00257d7781a8e76bb3a79f3015039cf0fe0b1ca87bd625a143b03c71",
@@ -305,7 +312,6 @@
     "boltz.main",
     "boltz.model.layers.attentionv2",
     "boltz.model.layers.pairformer",
-    "boltz.data.parse.csv",
     "boltz.data.parse.a3m",
     "boltz.model.layers.triangular_attention.attention",
     "boltz.model.layers.triangular_attention.primitives",

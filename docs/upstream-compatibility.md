@@ -67,6 +67,9 @@ explicit source contract. Reference numerical modules are carried as source in
 this distribution, with their original hashes and third-party notices. It retains the fork's model
 class, checkpoint loader, data pipeline, output writers and reporting, while using
 the original model forward and the original trunk, pair, MSA and denoiser modules.
+The original CSV source is retained and verified as a reference artifact; runtime
+CSV parsing uses the shared fork parser with the engine's original deduplication
+policy. Its function adaptation is reported separately from reference modules.
 The WASTE proof checks the actual loaded numerical-module paths against their
 original hashes. It does
 **not** pretend the fork is an unmodified stock installation. Prediction transcripts
@@ -93,15 +96,24 @@ Within the explicitly selected engine process:
   self-bonds still apply in the engine.
 - The fork's independent FlashPairformer route, MSA hoists and denoiser cache are
   bypassed. Their upstream counterparts are selected by the original profile.
-- Pinned CSV/A3M parsing and historical MSA pairing are retained, with the
-  explicit `msa-deletions-v1` correction: each sequence's deletion range is
-  sliced from the complete chain array. The corrected pairing function is a
+- Pinned A3M parsing, CSV deduplication and historical MSA pairing are retained,
+  with the explicit `msa-deletions-v1` correction: each sequence's deletion range
+  is sliced from the complete chain array. The corrected pairing function is a
   separately reviewed derivative; the original reference files and hashes are
   unchanged. This applies in `off`, `exact`, `fast`, `big` and affinity.
   The historical pairing behavior bypasses the
   fork's paired-duplicate retention, pairing bookkeeping correction, UniRef
   pairing-key behavior and query-trimming fallback. These change model inputs;
-  preserving them would change other tensors the engine receives. The shared input
+  preserving them would change other tensors the engine receives. Both native and
+  engine CSV parsing preserve NA-like sequence text and skip empty or whitespace
+  cells. Sequence text bypasses missing-value recognition, including pandas 3.1's
+  filtering after converters; keys use the installed pandas parser's default
+  missing-value set and unchanged type inference. This `csv-sequence-text-v1`
+  correction applies to custom and server-generated
+  CSV MSAs; inputs that formerly failed or were recorded as skipped can now be
+  processed. Exact CPU MSA-array comparisons cover previously accepted inputs,
+  including server-generated CSV shapes, so their cached processed MSAs retain
+  the same meaning. The shared input
   pipeline preserves per-chain modifications and cyclic settings; automatic MSA
   generation requests pairing only for distinct protein sequences, including when
   chemistry splits one sequence into multiple entities. mmCIF output shares
@@ -256,7 +268,9 @@ it cannot establish that every kernel will execute successfully.
 Keep this path opt-in. Normal fork execution retains its existing fixes; globally
 reverting them would change users' input processing and sampling. The compatible
 path retains historical pairing, precision, chunking and affinity selection,
-with the explicit MSA deletion-input correction described above.
+with the explicit MSA deletion-input and CSV conversion corrections described
+above. The CSV correction has a new source-contract identity and CPU parser
+evidence; historical GPU receipts remain evidence for their recorded sources.
 Template, ligand/cropped-constraint and invalid-input behavior, H100
 native paths, multiple GPUs and multi-input persistent-worker reuse need their
 own qualification before claiming full coverage. Affinity child startup is CPU-tested;

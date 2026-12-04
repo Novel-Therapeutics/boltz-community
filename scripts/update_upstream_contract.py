@@ -48,6 +48,7 @@ def main():
         "Installed engine assets and pyproject resolve inside this distribution.",
         "Source proof identifies the fork and packaged numerical modules separately.",
         "The reference numerical modules, core pin, flags, profiles and kernels are preserved; input corrections are declared separately.",
+        "CSV parsing preserves sequence text and default key NA rules, retaining original engine deduplication.",
         "Worker failure accounting handles the fork writer's skipped-batch exception.",
         "Overlapped output preserves the fork's optional confidence and structure checks.",
         "The engine reserves its output root before either prediction route launches.",
@@ -64,7 +65,13 @@ def main():
             "function": "boltz.data.feature.featurizerv2.construct_paired_msa",
             "source": "upstream/msa_features.py",
             "upstream_pr": "https://github.com/jwohlwend/boltz/pull/734",
-        }
+        },
+        {
+            "id": "csv-sequence-text-v1",
+            "function": "boltz.data.parse.csv.parse_csv",
+            "source": "data/parse/csv.py",
+            "upstream_pr": "https://github.com/jwohlwend/boltz/pull/735",
+        },
     ]
     contract_path.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n")
     print("Recorded integrated engine, assets and fork source identities")

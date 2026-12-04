@@ -12,12 +12,12 @@ def parse_csv(
     path: Path,
     max_seqs: Optional[int] = None,
 ) -> MSA:
-    """Process an A3M file.
+    """Process a CSV MSA, retaining duplicate sequences with taxonomy keys.
 
     Parameters
     ----------
     path : Path
-        The path to the a3m(.gz) file.
+        The path to the CSV file.
     max_seqs : int, optional
         The maximum number of sequences.
 
@@ -27,8 +27,26 @@ def parse_csv(
         The MSA object.
 
     """
-    # Read file
-    data = pd.read_csv(path)
+    return _parse_csv(path, max_seqs, keep_paired_duplicates=True)
+
+
+def _parse_csv(
+    path: Path,
+    max_seqs: Optional[int] = None,
+    *,
+    keep_paired_duplicates: bool,
+) -> MSA:
+    """Parse CSV records with the caller's paired-sequence duplicate policy."""
+    from pandas._libs.parsers import STR_NA_VALUES
+
+    # Pandas 3.1 applies NA filtering after converters. Preserve sequence text
+    # while retaining this pandas version's default missing-value rules for keys.
+    data = pd.read_csv(
+        path,
+        converters={"sequence": str},
+        keep_default_na=False,
+        na_values={"key": set(STR_NA_VALUES)},
+    )
 
     # Check columns
     if tuple(sorted(data.columns)) != ("key", "sequence"):
@@ -57,8 +75,8 @@ def parse_csv(
         str_seq = line.replace("-", "").upper()
         if str_seq not in visited:
             visited.add(str_seq)
-        elif taxonomy_id == -1:
-            # Omit duplicate unpaired sequences
+        elif not keep_paired_duplicates or taxonomy_id == -1:
+            # Native parsing retains paired duplicates; the engine omits them.
             continue
 
         # Process sequence
