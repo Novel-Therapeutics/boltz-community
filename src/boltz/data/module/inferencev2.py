@@ -24,6 +24,18 @@ from boltz.data.types import (
 )
 
 
+def reseed_as_first_worker_item() -> None:
+    """Reseed torch to the state the first item of worker 0 starts from.
+
+    A solo run's only input is the first item in worker 0, which torch seeds
+    with base_seed. Outside a worker this does nothing.
+
+    """
+    worker = torch.utils.data.get_worker_info()
+    if worker is not None:
+        torch.manual_seed(worker.seed - worker.id)
+
+
 def load_input(
     record: Record,
     target_dir: Path,
@@ -220,6 +232,9 @@ class PredictionDataset(torch.utils.data.Dataset):
             record's results.
 
         """
+        # Give every input the reference conformer rotation it gets when run alone
+        reseed_as_first_worker_item()
+
         # Get record
         record = self.manifest.records[idx]
 
