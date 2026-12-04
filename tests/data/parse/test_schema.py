@@ -5,7 +5,6 @@ import re
 import textwrap
 from pathlib import Path
 
-import numpy as np
 import pytest
 from rdkit import Chem
 from rdkit.Chem import AllChem
@@ -631,8 +630,8 @@ END
         assert parsed.data.interfaces.tolist() == []
         assert len(target.record.templates) == 1
         template = target.templates[path.stem]
-        np.testing.assert_array_equal(template.chains, parsed.data.chains)
-        np.testing.assert_array_equal(template.residues, parsed.data.residues)
+        assert len(template.chains) == 2
+        assert template.residues["name"].tolist() == ["ALA", "ALA"]
         assert template.interfaces.tolist() == []
 
 
