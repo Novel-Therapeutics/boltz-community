@@ -214,6 +214,63 @@ class TestChiralConstraints:
             "Expected chiral constraints for L-Alanine, got none"
         )
 
+    @pytest.mark.parametrize(
+        "module",
+        ["boltz.data.parse.schema", "boltz.data.parse.mmcif_with_constraints"],
+    )
+    @pytest.mark.parametrize(
+        "lone_pair,implicit_h",
+        [
+            ("C[S@+](CC)CCO", "C[C@H](CC)CCO"),
+            ("C[S@@+](CC)CCO", "C[C@@H](CC)CCO"),
+            ("C[P@](CC)CCC", "C[C@H](CC)CCC"),
+            ("C[P@@](CC)CCC", "C[C@@H](CC)CCC"),
+            ("C[S@](=O)CC", "C[C@H](O)CC"),
+            ("C[S@@](=O)CC", "C[C@@H](O)CC"),
+        ],
+    )
+    def test_lone_pair_centre_matches_implicit_h_centre(
+        self, module, lone_pair, implicit_h
+    ):
+        """A lone pair counts like an implicit H in SMILES, so the same chirality
+        symbol and neighbour order must give the same constraint (same atoms, same
+        is_r) for a three-coordinate S/P centre as for the carbon analogue."""
+        import importlib
+
+        compute = importlib.import_module(module).compute_chiral_atom_constraints
+
+        def constraints(smiles):
+            mol = Chem.MolFromSmiles(smiles)
+            Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+            idx_map = {i: i for i in range(mol.GetNumAtoms())}
+            return [c for c in compute(mol, idx_map) if c.is_reference]
+
+        got, want = constraints(lone_pair), constraints(implicit_h)
+        assert len(got) == len(want) == 1
+        assert got[0].atom_idxs == want[0].atom_idxs
+        assert got[0].is_r == want[0].is_r
+
+    @pytest.mark.parametrize(
+        "module",
+        ["boltz.data.parse.schema", "boltz.data.parse.mmcif_with_constraints"],
+    )
+    @pytest.mark.parametrize(
+        "smiles",
+        ["C[N@]1CC1C", "C[As@](CC)CCC", "C[Se@+](CC)CCO", "C[P@+](CC)CCC", "C[C@H](CC)CCO"],
+    )
+    def test_other_centres_keep_the_legacy_code(self, module, smiles):
+        """Centres outside the supported S/P set are not reinterpreted."""
+        import importlib
+
+        compute = importlib.import_module(module).compute_chiral_atom_constraints
+        mol = Chem.MolFromSmiles(smiles)
+        Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+        (centre, code), *_ = Chem.FindMolChiralCenters(mol, includeUnassigned=False)
+        idx_map = {i: i for i in range(mol.GetNumAtoms())}
+        ref = [c for c in compute(mol, idx_map) if c.is_reference and c.atom_idxs[3] == centre]
+        assert len(ref) == 1
+        assert ref[0].is_r == (code == "R")
+
     def test_no_constraints_for_achiral(self):
         """Glycine (no chiral center) produces no constraints."""
         from boltz.data.parse.schema import compute_chiral_atom_constraints

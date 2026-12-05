@@ -475,6 +475,15 @@ def compute_chiral_atom_constraints(mol, idx_map):
             mol, includeUnassigned=False
         ):
             center = mol.GetAtomWithIdx(center_idx)
+            if (
+                orientation in ("R", "S")
+                and center.GetTotalDegree() == 3
+                and (center.GetAtomicNum(), center.GetFormalCharge())
+                in {(16, 0), (16, 1), (15, 0)}
+            ):
+                # Three-coordinate S (sulfoxide, sulfonium) or P (phosphine): the
+                # legacy code is the mirror image of what the _CIPRank order implies.
+                orientation = "S" if orientation == "R" else "R"
             neighbors = [
                 (neighbor.GetIdx(), int(neighbor.GetProp("_CIPRank")))
                 for neighbor in center.GetNeighbors()
