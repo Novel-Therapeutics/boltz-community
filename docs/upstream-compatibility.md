@@ -366,3 +366,19 @@ execution latency is not successful complete-profile qualification. Keep the
 feature off by default. H100/H200/GH200 complete-profile tests, affinity predictions,
 other checkpoints, multi-GPU/persistent multi-input qualification and broader
 accuracy evaluation remain outstanding before production adoption.
+# Native record-level seeding
+
+Native `boltz predict --seed_policy record-v1 --seed N --batch_size 1` is an
+opt-in fork policy, covering Boltz-1/Boltz-2 structure and Boltz-2 affinity.
+It changes solo streams as well as folder streams; default legacy behavior is
+preserved. The experimental engine remains on its reviewed legacy RNG contract,
+including direct `predict_step`, Trainer, constructor replay and prefetch routes.
+Native record-v1 results do not qualify an engine profile or establish engine
+order/worker invariance. See [prediction documentation](prediction.md#reproducible-individual-inputs)
+for the supported contract, receipts and limits.
+
+The fork source inventory includes these native additions. Immutable original
+reference files and numerical hashes remain retained, together with the
+`msa-deletions-v1` and `csv-sequence-text-v1` corrections. Historical source/runtime
+receipts remain evidence for their original implementation; they must not be
+relabelled as record-v1 predictions or reused as corrected-source validation.

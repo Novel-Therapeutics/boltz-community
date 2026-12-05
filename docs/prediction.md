@@ -7,7 +7,100 @@ Once `boltz` is installed, you can run predictions with:
 * `<INPUT_PATH>` can be either a single .yaml or .fasta file (YAML is preferred; FASTA is deprecated), or a directory, in which case predictions will be run on all `.yaml` and `.fasta` files inside.
 * If you include `--use_msa_server`, the MSA will be generated automatically via the mmseqs2 server. Without this flag, you must provide a pre-computed MSA.
 * If you include `--use_potentials`, Boltz will apply inference-time potentials to improve the physical plausibility of the predicted poses.
-* Without the `--override` options, Boltz will try to use the cached preprocessed files and existing predictions, if any are present in your output directory (name of your input by default). Add the `--override` flag to run the prediction from scratch, e.g. if you change some parameters or complex details without changing the output directory.
+* With the default `legacy` seed policy, Boltz tries to use cached preprocessed files and existing predictions. `--override` replaces predictions; use a fresh directory when changing inputs or preparation settings.
+
+## Reproducible individual inputs
+
+Native Boltz-1 and Boltz-2 support an opt-in policy:
+
+```sh
+boltz predict inputs/ --seed 123 --seed_policy record-v1 --batch_size 1
+```
+
+`record-v1` gives each input its own feature and model RNG scopes. The same
+scientific input receives the same random choices alone or in a folder, under a
+different outer filename, in a different folder order, with zero or multiple
+loader workers, and on subsequent prediction calls. Boltz-2 affinity has a
+separate stream. The policy requires an explicit integer seed in 0..4294967295
+and batch size one. It intentionally changes historical solo outputs. The default
+`legacy` behavior and experimental `boltz2-opt` behavior are preserved.
+
+Equality assumes the same input assembly, MSA/templates/chemistry, checkpoint,
+inference settings, predictor source, numerical runtime, backend and precision.
+CPU regression tests use parsed synthetic inputs and small real random-weight
+models; they establish RNG ownership, not scientific accuracy. This is not a
+promise of bitwise equality across hardware, nondeterministic accelerator
+kernels, runtime versions, sample counts or chunk sizes. No new deterministic
+CUDA setting is enabled. Folder sorting defines traversal order; RNG scopes
+provide independence from that order.
+
+Seeds are derived from the version, prediction seed and phase, without filenames,
+record labels, worker IDs or ranks. Same-shaped inputs therefore share phase
+noise. Renaming a record does not create an independent replicate. SMILES reference
+conformers use a fixed preparation-version seed, independent of the prediction
+seed, including the ETKDG fallback. A prediction seed sweep does not resample these
+prepared conformers. Feature scopes use one CPU intra-op thread. Model scopes
+use the initiating thread count, including on distributed ranks, and restore the
+caller count. Set `OMP_NUM_THREADS` before launch when controlling CPU numerics;
+CPU distributed runs can oversubscribe cores. Concurrent prediction scopes in
+one process are unsupported.
+
+### Receipts and interrupted runs
+
+`record-v1` owns only `boltz_results_<input-stem>` under `--out_dir`. Distinct result
+stems can share that directory. Its hidden `.boltz-record-v1` directory contains
+preparation/completion receipts and private stages. An OS lock excludes overlapping
+publishers for that result. Workers stage artifacts privately; the coordinator
+verifies hashes and publishes canonical artifacts and receipts after worker joins.
+Ready stages survive interrupted publication and can be reused without model work.
+Partial and failed stages are retained. A normal explicit rerun can recompute a
+matching incomplete request. This is artifact recovery, not a job scheduler or an
+at-most-once computation guarantee: stop prior invocations before rerunning.
+
+Completed results are reused only after verifying content, checkpoint, source,
+settings and actual runtime identities. Checkpoint hashing can read gigabytes even
+on a completed-only run, which does not load a model. Accelerator runtime checks
+use a short separate process where needed to keep a future CUDA fork parent clean;
+ranks attest again before prediction. A mismatch preserves the old result and
+returns a failure; incompatible structures are not passed to affinity. Unrelated
+compatible slots can continue. Known per-record failures are reported after the
+normal structure-then-affinity phases, so successful eligible inputs still receive
+affinity. Unexpected exceptions and fatal device/distributed errors remain fatal.
+
+Changed prediction settings require a separate result directory. `--override` is
+rejected. Legacy runs refuse marked results; `record-v1` refuses unmarked legacy
+results, even empty ones. If a crashed invocation left a genuinely empty unmarked
+directory, verify the previous owner has stopped before removing it manually, or
+choose a fresh result. Unsupported OS locking is refused in the new policy.
+
+To reuse prepared inputs with changed **prediction-only** settings, create a fresh
+`boltz_results_<stem>` and copy `processed/`, the resolved raw `msa/` assets, and
+`.boltz-record-v1/receipts/preparation/` into the same relative locations. Create the
+`.boltz-record-v1` directory first; do not copy predictions, completion receipts,
+locks or private stages. Keep input and external MSA/template/CCD/molecule assets
+available. Receipts verify their content; transport paths and timestamps do not
+define scientific identity. For relocation of the **same request**, copy the whole
+canonical result including receipts, excluding transient stages and active lock
+files. Preserve the original. There is no import command.
+
+Output format, full PAE/PDE and embeddings are reporting choices. Existing raw
+artifacts remain available for downstream reporting, but an unsupported changed
+reporting request is refused without repeating the model or rewriting history.
+Raw prediction identity is separate from downstream scorer/objective/gate identity;
+receipts do not validate an external scorer's cached scores. This CLI does not
+deduplicate identical requests across output slots. Scientific workflows should
+reuse compatible raw predictions across labels and keep their own proposal/search
+RNG and scoring receipts.
+
+Private stages can accumulate. Inspect them and verify canonical receipts before
+manually deleting task-owned stages after all prior workers have terminated. No
+automatic stage deletion or abandoned-worker reclamation is performed.
+
+The implementation adapts Ryan Ho's per-input reproducibility contribution in
+[PR #57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), retaining
+his original commit and RNG round-trip regression. His reported MPS/CUDA
+folder-versus-solo results concern the original first-batch replay proposal; they
+are not independent accelerator validation of `record-v1`.
 
 
 ## Input format
