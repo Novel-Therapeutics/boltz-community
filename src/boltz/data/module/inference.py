@@ -10,6 +10,7 @@ from torch.utils.data import DataLoader
 from boltz.data import const
 from boltz.data.feature.featurizer import BoltzFeaturizer
 from boltz.data.pad import pad_to_max
+from boltz.prediction.seeding import BATCH_KEY, record_features, validate
 from boltz.data.tokenize.boltz import BoltzTokenizer
 from boltz.data.types import (
     MSA,
@@ -104,6 +105,7 @@ def collate(data: list[dict[str, Tensor]]) -> dict[str, Tensor]:
             "amino_acids_symmetries",
             "ligand_symmetries",
             "record",
+            BATCH_KEY,
         ]:
             # Check if all have the same shape
             shape = values[0].shape
@@ -127,6 +129,8 @@ class PredictionDataset(torch.utils.data.Dataset):
         target_dir: Path,
         msa_dir: Path,
         constraints_dir: Optional[Path] = None,
+        *,
+        record_seed: Optional[dict] = None,
     ) -> None:
         """Initialize the training dataset.
 
@@ -145,9 +149,15 @@ class PredictionDataset(torch.utils.data.Dataset):
         self.target_dir = target_dir
         self.msa_dir = msa_dir
         self.constraints_dir = constraints_dir
+        self.record_seed = record_seed
+        if record_seed is not None:
+            validate(record_seed)
+            if record_seed["phase"] != "structure":
+                raise ValueError("record-v1 loader phase mismatch")
         self.tokenizer = BoltzTokenizer()
         self.featurizer = BoltzFeaturizer()
 
+    @record_features
     def __getitem__(self, idx: int) -> dict:
         """Get an item from the dataset.
 
@@ -229,6 +239,8 @@ class BoltzInferenceDataModule(pl.LightningDataModule):
         num_workers: int,
         constraints_dir: Optional[Path] = None,
         pin_memory: bool = True,
+        *,
+        record_seed: Optional[dict] = None,
     ) -> None:
         """Initialize the DataModule.
 
@@ -245,6 +257,9 @@ class BoltzInferenceDataModule(pl.LightningDataModule):
         self.msa_dir = msa_dir
         self.constraints_dir = constraints_dir
         self.pin_memory = pin_memory
+        self.record_seed = record_seed
+        if record_seed is not None:
+            validate(record_seed)
 
     def predict_dataloader(self) -> DataLoader:
         """Get the training dataloader.
@@ -260,6 +275,7 @@ class BoltzInferenceDataModule(pl.LightningDataModule):
             target_dir=self.target_dir,
             msa_dir=self.msa_dir,
             constraints_dir=self.constraints_dir,
+            record_seed=self.record_seed,
         )
         return DataLoader(
             dataset,
@@ -302,6 +318,7 @@ class BoltzInferenceDataModule(pl.LightningDataModule):
                 "amino_acids_symmetries",
                 "ligand_symmetries",
                 "record",
+                BATCH_KEY,
             ]:
                 batch[key] = batch[key].to(device)
         return batch

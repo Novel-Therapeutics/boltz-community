@@ -12,6 +12,8 @@ def parse_yaml(
     ccd: dict[str, Mol],
     mol_dir: Path,
     boltz2: bool = False,
+    *,
+    embedding_seed: int | None = None,
 ) -> Target:
     """Parse a Boltz input yaml / json.
 
@@ -64,4 +66,6 @@ def parse_yaml(
     with path.open("r") as file:
         data = yaml.safe_load(file)
 
-    return parse_boltz_schema(path, data, ccd, mol_dir, boltz2)
+    return parse_boltz_schema(
+        path, data, ccd, mol_dir, boltz2, embedding_seed=embedding_seed
+    )

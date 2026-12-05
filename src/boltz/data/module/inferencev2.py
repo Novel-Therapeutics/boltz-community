@@ -13,6 +13,7 @@ from boltz.data.crop.affinity import AffinityCropper
 from boltz.data.feature.featurizerv2 import Boltz2Featurizer
 from boltz.data.mol import load_canonicals, load_molecules
 from boltz.data.pad import pad_to_max
+from boltz.prediction.seeding import BATCH_KEY, record_features, validate
 from boltz.data.tokenize.boltz2 import Boltz2Tokenizer
 from boltz.data.types import (
     MSA,
@@ -22,18 +23,6 @@ from boltz.data.types import (
     ResidueConstraints,
     StructureV2,
 )
-
-
-def reseed_as_first_worker_item() -> None:
-    """Reseed torch to the state the first item of worker 0 starts from.
-
-    A solo run's only input is the first item in worker 0, which torch seeds
-    with base_seed. Outside a worker this does nothing.
-
-    """
-    worker = torch.utils.data.get_worker_info()
-    if worker is not None:
-        torch.manual_seed(worker.seed - worker.id)
 
 
 def load_input(
@@ -152,6 +141,7 @@ def collate(data: list[dict[str, Tensor]]) -> dict[str, Tensor]:
             "ligand_symmetries",
             "record",
             "affinity_mw",
+            BATCH_KEY,
         ]:
             # Check if all have the same shape
             shape = values[0].shape
@@ -180,6 +170,8 @@ class PredictionDataset(torch.utils.data.Dataset):
         extra_mols_dir: Optional[Path] = None,
         override_method: Optional[str] = None,
         affinity: bool = False,
+        *,
+        record_seed: Optional[dict] = None,
     ) -> None:
         """Initialize the training dataset.
 
@@ -213,9 +205,15 @@ class PredictionDataset(torch.utils.data.Dataset):
         self.extra_mols_dir = extra_mols_dir
         self.override_method = override_method
         self.affinity = affinity
+        self.record_seed = record_seed
+        if record_seed is not None:
+            validate(record_seed)
+            if record_seed["phase"] != ("affinity" if affinity else "structure"):
+                raise ValueError("record-v1 loader phase mismatch")
         if self.affinity:
             self.cropper = AffinityCropper()
 
+    @record_features
     def __getitem__(self, idx: int) -> dict:
         """Get an item from the dataset.
 
@@ -232,9 +230,6 @@ class PredictionDataset(torch.utils.data.Dataset):
             record's results.
 
         """
-        # Give every input the reference conformer rotation it gets when run alone
-        reseed_as_first_worker_item()
-
         # Get record
         record = self.manifest.records[idx]
 
@@ -336,6 +331,8 @@ class Boltz2InferenceDataModule(pl.LightningDataModule):
         override_method: Optional[str] = None,
         affinity: bool = False,
         pin_memory: bool = True,
+        *,
+        record_seed: Optional[dict] = None,
     ) -> None:
         """Initialize the DataModule.
 
@@ -380,6 +377,11 @@ class Boltz2InferenceDataModule(pl.LightningDataModule):
         self.override_method = override_method
         self.affinity = affinity
         self.pin_memory = pin_memory
+        self.record_seed = record_seed
+        if record_seed is not None:
+            validate(record_seed)
+            if batch_size != 1:
+                raise ValueError("record-v1 requires batch_size=1")
 
     def predict_dataloader(self) -> DataLoader:
         """Get the training dataloader.
@@ -400,6 +402,7 @@ class Boltz2InferenceDataModule(pl.LightningDataModule):
             extra_mols_dir=self.extra_mols_dir,
             override_method=self.override_method,
             affinity=self.affinity,
+            record_seed=self.record_seed,
         )
         return DataLoader(
             dataset,
@@ -443,6 +446,7 @@ class Boltz2InferenceDataModule(pl.LightningDataModule):
                 "ligand_symmetries",
                 "record",
                 "affinity_mw",
+                BATCH_KEY,
             ]:
                 batch[key] = batch[key].to(device)
         return batch

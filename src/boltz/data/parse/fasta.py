@@ -13,6 +13,8 @@ def parse_fasta(  # noqa: C901, PLR0912
     ccd: Mapping[str, Mol],
     mol_dir: Path,
     boltz2: bool = False,
+    *,
+    embedding_seed: int | None = None,
 ) -> Target:
     """Parse a fasta file.
 
@@ -134,4 +136,6 @@ def parse_fasta(  # noqa: C901, PLR0912
         "version": 1,
     }
 
-    return parse_boltz_schema(path, data, ccd, mol_dir, boltz2)
+    return parse_boltz_schema(
+        path, data, ccd, mol_dir, boltz2, embedding_seed=embedding_seed
+    )

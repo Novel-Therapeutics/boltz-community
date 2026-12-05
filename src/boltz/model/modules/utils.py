@@ -1,10 +1,8 @@
 # started from code from https://github.com/lucidrains/alphafold3-pytorch, MIT License, Copyright (c) 2024 Phil Wang
 
-import random
 from functools import partial
 from typing import Optional
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.nn import (
@@ -14,29 +12,6 @@ from torch.nn import (
 from torch.types import Device
 
 LinearNoBias = partial(Linear, bias=False)
-
-
-def capture_rng_state() -> tuple:
-    """Capture the torch CPU, numpy, Python, CUDA and MPS random states."""
-    return (
-        torch.get_rng_state(),
-        np.random.get_state(),
-        random.getstate(),
-        torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
-        torch.mps.get_rng_state() if torch.backends.mps.is_available() else None,
-    )
-
-
-def restore_rng_state(state: tuple) -> None:
-    """Restore random states captured by capture_rng_state."""
-    cpu, numpy_state, python_state, cuda, mps = state
-    torch.set_rng_state(cpu)
-    np.random.set_state(numpy_state)
-    random.setstate(python_state)
-    if cuda is not None:
-        torch.cuda.set_rng_state_all(cuda)
-    if mps is not None:
-        torch.mps.set_rng_state(mps)
 
 
 def exists(v):

@@ -6,7 +6,6 @@ import torch
 
 from boltz.data.module.inferencev2 import (
     Boltz2InferenceDataModule,
-    reseed_as_first_worker_item,
 )
 from boltz.data.types import Manifest
 
@@ -49,7 +48,9 @@ def test_affinity_predict_dataloader_rejects_batch_size_above_one(
 ):
     monkeypatch.setattr("boltz.data.module.inferencev2.load_canonicals", lambda _: {})
 
-    with pytest.raises(ValueError, match="Affinity inference only supports batch_size=1."):
+    with pytest.raises(
+        ValueError, match="Affinity inference only supports batch_size=1."
+    ):
         Boltz2InferenceDataModule(
             manifest=Manifest(records=[]),
             target_dir=tmp_path / "structures",
@@ -61,7 +62,7 @@ def test_affinity_predict_dataloader_rejects_batch_size_above_one(
         )
 
 
-def test_reseed_gives_any_worker_the_state_worker_zero_starts_from(
+def test_record_scope_does_not_depend_on_worker_seed(
     monkeypatch: pytest.MonkeyPatch,
 ):
     base_seed = 1234
@@ -70,20 +71,25 @@ def test_reseed_gives_any_worker_the_state_worker_zero_starts_from(
         lambda: SimpleNamespace(id=2, seed=base_seed + 2),
     )
 
-    torch.rand(5)
-    reseed_as_first_worker_item()
-    draws = torch.rand(5)
+    from boltz.prediction.seeding import configuration, rng_scope
 
-    torch.manual_seed(base_seed)
-    assert torch.equal(draws, torch.rand(5))
+    policy = configuration(base_seed, 1)
+    with rng_scope(policy, features=True):
+        draws = torch.rand(5)
+    torch.rand(7)
+    with rng_scope(policy, features=True):
+        assert torch.equal(draws, torch.rand(5))
 
 
-def test_reseed_outside_a_worker_leaves_the_state_alone(
+def test_record_scope_outside_a_worker_restores_the_state(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr("torch.utils.data.get_worker_info", lambda: None)
 
     state = torch.get_rng_state()
-    reseed_as_first_worker_item()
+    from boltz.prediction.seeding import configuration, rng_scope
+
+    with rng_scope(configuration(0, 1), features=True):
+        torch.rand(5)
 
     assert torch.equal(torch.get_rng_state(), state)

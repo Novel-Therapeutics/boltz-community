@@ -3,7 +3,7 @@ import random
 import numpy as np
 import torch
 
-from boltz.model.modules.utils import capture_rng_state, restore_rng_state
+from boltz.prediction.seeding import capture_rng_state, restore_rng_state
 
 
 def _draw():

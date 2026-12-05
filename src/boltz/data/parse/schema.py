@@ -202,7 +202,9 @@ def convert_atom_name(name: str) -> tuple[int, int, int, int]:
     return tuple(name)
 
 
-def compute_3d_conformer(mol: Mol, version: str = "v3") -> bool:
+def compute_3d_conformer(
+    mol: Mol, version: str = "v3", *, embedding_seed: Optional[int] = None
+) -> bool:
     """Generate 3D coordinates using EKTDG method.
 
     Taken from `pdbeccdutils.core.component.Component`.
@@ -228,6 +230,10 @@ def compute_3d_conformer(mol: Mol, version: str = "v3") -> bool:
         options = AllChem.ETKDGv2()
 
     options.clearConfs = False
+    if embedding_seed is not None:
+        if not 0 <= embedding_seed < 2**31:
+            raise ValueError("Embedding seed must be a nonnegative int32")
+        options.randomSeed = embedding_seed
     conf_id = -1
 
     try:
@@ -1051,6 +1057,8 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
     ccd: Mapping[str, Mol],
     mol_dir: Optional[Path] = None,
     boltz_2: bool = False,
+    *,
+    embedding_seed: Optional[int] = None,
 ) -> Target:
     """Parse a Boltz input yaml / json.
 
@@ -1374,7 +1382,7 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
                     raise ValueError(msg)
                 atom.SetProp("name", atom_name)
 
-            success = compute_3d_conformer(mol)
+            success = compute_3d_conformer(mol, embedding_seed=embedding_seed)
             if not success:
                 msg = f"Failed to compute 3D conformer for {seq}"
                 raise ValueError(msg)
