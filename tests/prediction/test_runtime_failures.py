@@ -1,0 +1,314 @@
+"""CPU fault injection through real loaders/models/writers and spawn probes."""
+
+import json
+import multiprocessing
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+import pytest
+from pytorch_lightning import Callback, Trainer
+from pytorch_lightning.strategies import DDPStrategy
+import torch
+
+from boltz.data.write.writer import BoltzWriter
+from boltz.prediction import provenance
+from boltz.prediction.provenance import Session, runtime
+from boltz.prediction.seeding import configuration
+from boltz.upstream.output import record_output
+from .test_record_integration import parsed_inputs, small_model, data_module, predict
+
+
+@pytest.fixture(autouse=True)
+def numerical_controls():
+    previous = torch.get_num_threads(), torch.get_float32_matmul_precision()
+    torch.set_num_threads(1)
+    torch.set_float32_matmul_precision("highest")
+    yield
+    torch.set_num_threads(previous[0])
+    torch.set_float32_matmul_precision(previous[1])
+
+
+def _phase(session, records, checkpoint, policy):
+    session.host_threads = 1
+    session.prepared = {record.id: "controlled-synthetic-input" for record in records}
+    return session.phase(
+        records,
+        phase="structure",
+        checkpoint=checkpoint,
+        settings={"record_seed": policy},
+        reporting={},
+        runtime_facts=runtime("cpu", 1),
+    )
+
+
+def _bad_model_batch(module, args):
+    batch = args[0]
+    if batch["record"][0].id in {"b", "e"}:
+        # A genuine shape error in the real atom encoder's linear operation.
+        changed = dict(batch)
+        changed["ref_pos"] = batch["ref_pos"][..., :2]
+        return (changed, *args[1:])
+    return None
+
+
+@pytest.mark.parametrize("kind", ["feature", "model", "writer"])
+def test_genuine_exceptions_fail_fast_and_next_invocation_reuses_ready_output(
+    tmp_path, monkeypatch, kind
+):
+    prepared, mols, manifest = parsed_inputs(tmp_path, boltz2=True, names=("a", "b"))
+    checkpoint = tmp_path / "random-model.identity"
+    checkpoint.write_bytes(b"controlled CPU model")
+    policy = configuration(61, 1)
+    model = small_model(True, policy)
+    with record_output(tmp_path, "result") as root:
+        session = Session(root)
+        pending, context = _phase(session, manifest.records, checkpoint, policy)
+        damaged = prepared / "processed/structures/b.npz"
+        original_bytes = damaged.read_bytes()
+        hook = None
+        with monkeypatch.context() as fault:
+            if kind == "feature":
+                damaged.write_bytes(b"not an NPZ structure")
+            elif kind == "model":
+                hook = model.register_forward_pre_hook(_bad_model_batch)
+            else:
+                open_file = Path.open
+                blocker = tmp_path / "disk-obstacle"
+                blocker.mkdir()
+
+                def fail_writer(path, mode="r", *args, **kwargs):
+                    if "/b-" in str(path) and path.suffix == ".cif" and "w" in mode:
+                        return open_file(blocker, mode, *args, **kwargs)
+                    return open_file(path, mode, *args, **kwargs)
+
+                fault.setattr(Path, "open", fail_writer)
+            try:
+                with pytest.raises(Exception) as caught:
+                    predict(
+                        model,
+                        data_module(
+                            prepared, mols, pending.records, policy, boltz2=True
+                        ),
+                        root / "predictions",
+                        boltz2=True,
+                        context=context,
+                    )
+                assert "out of memory" not in str(caught.value).lower()
+                if kind == "model":
+                    assert isinstance(caught.value, RuntimeError)
+                    assert any(
+                        word in str(caught.value).lower()
+                        for word in ("shape", "size", "mat1")
+                    )
+                elif kind == "writer":
+                    assert isinstance(caught.value, IsADirectoryError)
+                else:
+                    assert any(
+                        word in str(caught.value).lower()
+                        for word in ("pickle", "npz", "load")
+                    )
+                assert torch.get_num_threads() == 1
+            finally:
+                damaged.write_bytes(original_bytes)
+                if hook is not None:
+                    hook.remove()
+        ready = list(Path(context["stage_root"]).glob("*/ready.json"))
+        assert len(ready) == 1
+        assert json.loads(ready[0].read_text())["audit"]["slot"] == "a"
+        assert not list((root / "predictions").glob("*/*.cif"))
+        assert not session.receipt("structure", "a").exists()
+        # Re-entry after worker joins: only b executes; a is promoted from its
+        # verified ready stage without a repeated model call.
+        resumed = Session(root)
+        pending, context = _phase(resumed, manifest.records, checkpoint, policy)
+        assert [record.id for record in pending.records] == ["b"]
+        assert resumed.receipt("structure", "a").exists()
+        predict(
+            model,
+            data_module(prepared, mols, pending.records, policy, boltz2=True),
+            root / "predictions",
+            boltz2=True,
+            context=context,
+        )
+        resumed.collect(context)
+        assert not resumed.errors and resumed.receipt("structure", "b").exists()
+
+
+def _ddp_case(kind, prepared, mols, root, checkpoint):
+    torch.set_num_threads(1)
+    torch.set_float32_matmul_precision("highest")
+    from boltz.data.types import Record
+
+    records = [
+        Record.load(prepared / "processed/records" / f"{name}.json") for name in "abcde"
+    ]
+    with record_output(root, "ddp") as result:
+        session = Session(result)
+        policy = configuration(63, 1)
+        pending, context = _phase(session, records, checkpoint, policy)
+        model = small_model(True, policy)
+
+        def observe(module, args):
+            name = args[0]["record"][0].id
+            (root / f"model-{name}-{module.global_rank}").touch()
+            if kind == "model-error" and name == "e":
+                batch = dict(args[0])
+                batch["ref_pos"] = batch["ref_pos"][..., :2]
+                return (batch, *args[1:])
+            return None
+
+        model.register_forward_pre_hook(observe)
+
+        class ChangedRuntime(Callback):
+            def on_predict_start(self, trainer, module):
+                if kind == "runtime-mismatch" and trainer.global_rank == 1:
+                    torch.set_float32_matmul_precision("medium")
+
+        writer = BoltzWriter(
+            prepared / "processed/structures",
+            result / "predictions",
+            boltz2=True,
+            record_context=context,
+        )
+        trainer = Trainer(
+            accelerator="cpu",
+            devices=2,
+            strategy=DDPStrategy(start_method="fork", process_group_backend="gloo"),
+            callbacks=[ChangedRuntime(), writer],
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+        trainer.predict(
+            model,
+            datamodule=data_module(
+                prepared, mols, pending.records, policy, boltz2=True
+            ),
+            return_predictions=False,
+        )
+        if kind == "clean-unset-omp":
+            session.collect(context)
+            assert not session.errors and len(session.eligible_structures) == 5
+            identities = {
+                json.loads(session.receipt("structure", record.id).read_text())[
+                    "scientific_sha256"
+                ]
+                for record in records
+            }
+            assert len(identities) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="bounded local Gloo/fork fault probe")
+@pytest.mark.parametrize("kind", ["model-error", "runtime-mismatch", "clean-unset-omp"])
+def test_two_rank_genuine_error_and_runtime_refusal_are_fail_fast(tmp_path, kind):
+    prepared, mols, _ = parsed_inputs(
+        tmp_path / "fixtures", boltz2=True, names=tuple("abcde")
+    )
+    root = tmp_path / "results"
+    root.mkdir()
+    checkpoint = tmp_path / "random-model.identity"
+    checkpoint.write_bytes(b"controlled CPU model")
+    script = (
+        "from pathlib import Path; from prediction.test_runtime_failures import _ddp_case; "
+        "import sys; _ddp_case(sys.argv[1], *map(Path,sys.argv[2:]))"
+    )
+    env = {
+        **os.environ,
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "PYTHONPATH": str(Path(__file__).parents[1])
+        + os.pathsep
+        + os.environ.get("PYTHONPATH", ""),
+    }
+    if kind == "clean-unset-omp":
+        env.pop("OMP_NUM_THREADS", None)
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            script,
+            kind,
+            str(prepared),
+            str(mols),
+            str(root),
+            str(checkpoint),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        output, _ = process.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        pytest.fail("owned distributed fault probe did not fail fast")
+    result = root / "boltz_results_ddp"
+    if kind == "clean-unset-omp":
+        assert process.returncode == 0, output
+        assert len(list((result / "predictions").glob("*/raw_*_model_0.npz"))) == 5
+        return
+    assert process.returncode != 0, output
+    assert not list((result / "predictions").glob("*/*.cif"))
+    if kind == "runtime-mismatch":
+        assert "Prediction rank runtime differs" in output
+        assert not list(root.glob("model-*"))
+    else:
+        assert "size" in output.lower() or "shape" in output.lower(), output
+        assert list((result / ".boltz-record-v1/stages").rglob("ready.json"))
+
+
+def _controlled_probe(connection, backend, threads, devices):
+    # Real spawn and real _runtime_child device-selection/IPC logic, with
+    # controlled hardware facts. This performs no accelerator initialisation.
+    torch.cuda.device_count = lambda: 4
+    provenance.runtime = lambda kind, count, indices: {
+        "backend": "cuda",
+        "probe_pid": os.getpid(),
+        "selected": indices,
+    }
+    provenance._runtime_child(connection, backend, threads, devices)
+
+
+@pytest.mark.parametrize(
+    "devices,selected,count", [(-1, [0, 1, 2, 3], 4), ([1, 3], [1, 3], [1, 3])]
+)
+def test_spawn_probe_resolves_devices_and_preserves_parent_controls_without_cuda_init(
+    monkeypatch, devices, selected, count
+):
+    context = multiprocessing.get_context("spawn")
+
+    class ControlledContext:
+        Pipe = context.Pipe
+
+        def Process(self, *, target, args):
+            assert target is provenance._runtime_child
+            return context.Process(target=_controlled_probe, args=args)
+
+    controlled = ControlledContext()
+    monkeypatch.setattr(
+        provenance.multiprocessing, "get_context", lambda kind: controlled
+    )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("coordinator interrogated CUDA")
+
+    monkeypatch.setattr(torch.cuda, "device_count", forbidden)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", forbidden)
+    initial = torch.cuda.is_initialized()
+    previous = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float64)
+        facts, resolved = provenance.inspect_runtime("gpu", 1, devices)
+    finally:
+        torch.set_default_dtype(previous)
+    assert resolved == count and facts["selected"] == selected
+    assert facts["probe_pid"] != os.getpid()
+    assert facts["default_dtype"] == "torch.float64"
+    assert torch.cuda.is_initialized() == initial

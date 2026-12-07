@@ -1487,6 +1487,8 @@ def predict(  # noqa: C901, PLR0915, PLR0912
             raise click.UsageError(
                 "record-v1 requires --batch_size 1 and does not support --override"
             )
+        if accelerator not in {"cpu", "gpu", "mps", "xpu"}:
+            raise click.UsageError("record-v1 supports only cpu/gpu/mps/xpu accelerators")
     elif seed_policy != "legacy":
         raise click.UsageError(f"Unsupported seed policy: {seed_policy}")
 
@@ -2048,9 +2050,9 @@ def predict(  # noqa: C901, PLR0915, PLR0912
                 runtime_facts=runtime_facts,
             )
         if not manifest_filtered.records:
-            click.echo("Found existing affinity predictions for all inputs, skipping.")
             if session is not None and session.errors:
                 raise click.ClickException("; ".join(session.errors))
+            click.echo("Found existing affinity predictions for all inputs, skipping.")
             return
 
         msg = (

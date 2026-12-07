@@ -67,6 +67,20 @@ compatible slots can continue. Known per-record failures are reported after the
 normal structure-then-affinity phases, so successful eligible inputs still receive
 affinity. Unexpected exceptions and fatal device/distributed errors remain fatal.
 
+Ready-stage lookup is indexed once per invocation. Preparation receipts hash the
+referenced molecule assets and required canonical set; adding an unrelated cached
+molecule does not change the request. Source proof includes the native MSA
+correction, numerical-library binaries and software versions. These runtime hashes
+can also read substantial data on a completed-only invocation. Effective model
+threads are compared across ranks; launcher-injected OpenMP counts and GPU host
+thread counts are retained for audit rather than defining accelerator identity.
+
+The normalized FlashPairformer tier and optional kernel packages' code and binaries
+are part of the runtime proof. If a native kernel failure changes the fallback path,
+`record-v1` retains the staged arrays but refuses to publish or reuse them under
+the original runtime identity. Use a stable native kernel configuration in a fresh
+result directory. Legacy and engine fallback behavior is unchanged.
+
 Changed prediction settings require a separate result directory. `--override` is
 rejected. Legacy runs refuse marked results; `record-v1` refuses unmarked legacy
 results, even empty ones. If a crashed invocation left a genuinely empty unmarked

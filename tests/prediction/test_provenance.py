@@ -1,6 +1,7 @@
 """Artifact lifecycle sequences with real parsing and private worker stages."""
 
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -189,12 +190,13 @@ def test_preparation_only_and_same_request_copy_recipes(tmp_path):
             reporting={},
             runtime_facts={"backend": "cpu"},
         )
-        stage = session.stage("ready")
+        stage = Path(context["stage_root"]) / "a-ready"
         path = stage / "artifacts/predictions/a/raw.npz"
         path.parent.mkdir(parents=True)
         path.write_bytes(b"immutable raw prediction")
         ready(stage, context["requests"]["a"], audit={"slot": "a", "reporting": {}})
-        assert session.reuse("structure", "a", context["requests"]["a"])
+        session.collect(context)
+        assert not session.errors
     prep = tmp_path / "changed/boltz_results_batch"
     shutil.copytree(original / "processed", prep / "processed")
     shutil.copytree(

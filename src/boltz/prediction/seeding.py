@@ -13,6 +13,7 @@ import random
 
 POLICY = "record-v1"
 BATCH_KEY = "_boltz_seed_policy"
+AUDIT_KEY = "_boltz_record_execution"
 
 
 def domain_seed(seed: int, domain: str) -> int:
@@ -185,6 +186,12 @@ def record_prediction(function):
         if batch.get(BATCH_KEY) != [policy_digest(config)]:
             raise ValueError("record-v1 model and loader seed policies do not match")
         with rng_scope(config, device=self.device):
-            return function(self, batch, *args, **kwargs)
+            from boltz.prediction.provenance import kernel_state
+
+            before = kernel_state() if self.device.type == "cuda" else {}
+            result = function(self, batch, *args, **kwargs)
+            after = kernel_state() if self.device.type == "cuda" else {}
+        result[AUDIT_KEY] = {"kernel_before": before, "kernel_after": after}
+        return result
 
     return wrapped

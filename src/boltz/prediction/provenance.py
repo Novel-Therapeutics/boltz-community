@@ -7,10 +7,11 @@ lock-holding coordinator calls ``publish``. No process identity is a cache key.
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import lru_cache
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import multiprocessing
 import os
@@ -23,6 +24,19 @@ import uuid
 from boltz.prediction.seeding import EMBEDDING_SEED, POLICY
 from boltz.upstream.output import OutputConflict, RECORD_MARKER
 
+_CORE_SOFTWARE = (
+    ("torch", "torch"),
+    ("numpy", "numpy"),
+    ("rdkit", "rdkit"),
+    ("numba", "numba"),
+    ("llvmlite", "llvmlite"),
+    ("pandas", "pandas"),
+    ("scipy", "scipy"),
+    ("Bio", "biopython"),
+    ("pytorch_lightning", "pytorch-lightning"),
+    ("lightning_fabric", "lightning-fabric"),
+)
+
 
 def digest(path: Path) -> str:
     value = hashlib.sha256()
@@ -30,6 +44,19 @@ def digest(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             value.update(block)
     return value.hexdigest()
+
+
+@lru_cache(maxsize=None)
+def _digest_unchanged(path, stat_identity):
+    return digest(path)
+
+
+def digest_once(path):
+    stat = path.stat()
+    return _digest_unchanged(
+        path,
+        (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns),
+    )
 
 
 def key(value) -> str:
@@ -65,20 +92,99 @@ def sources() -> dict:
     # Text renderers affect reporting, not model draws or raw structures.
     reporting = {"data/write/pdb.py", "data/write/mmcif.py"}
     return {
-        p.relative_to(root).as_posix(): digest(p)
+        p.relative_to(root).as_posix(): digest_once(p)
         for p in sorted(root.rglob("*.py"))
         if p.relative_to(root).as_posix() not in reporting
-        and not p.relative_to(root)
-        .as_posix()
-        .startswith(("_anthropic_engine/", "upstream/"))
+        and not p.relative_to(root).as_posix().startswith("_anthropic_engine/")
+        and (
+            not p.relative_to(root).as_posix().startswith("upstream/")
+            or p.relative_to(root).as_posix() == "upstream/msa_features.py"
+        )
     }
 
 
+@lru_cache(maxsize=1)
 def versions() -> dict:
     result = {"python": sys.version.split()[0]}
-    for name in ("torch", "numpy", "pytorch-lightning", "rdkit", "numba"):
-        result[name] = importlib.metadata.version(name)
+    for _, name in _CORE_SOFTWARE:
+        try:
+            result[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            result[name] = None
     return result
+
+
+@lru_cache(maxsize=None)
+def _module_fingerprint(module_name, distribution):
+    """Fingerprint importable code without executing optional GPU packages."""
+    try:
+        version = importlib.metadata.version(distribution)
+    except importlib.metadata.PackageNotFoundError:
+        version = None
+    spec = importlib.util.find_spec(module_name)
+    if spec is None:
+        return {"version": version, "importable": False}
+    roots = list(spec.submodule_search_locations or [])
+    if not roots and spec.origin:
+        roots = [spec.origin]
+    files = {}
+    for index, name in enumerate(roots):
+        root = Path(name)
+        paths = root.rglob("*") if root.is_dir() else [root]
+        for path in sorted(paths):
+            if path.is_file() and (
+                path.suffix in {".py", ".so", ".pyd", ".dylib", ".dll", ".h", ".cuh"}
+                or ".so." in path.name
+            ):
+                relative = (
+                    path.relative_to(root).as_posix() if root.is_dir() else path.name
+                )
+                files[f"{index}/{relative}"] = digest_once(path)
+        libraries = root.parent / (root.name + ".libs")
+        if root.is_dir() and libraries.is_dir():
+            for path in sorted(libraries.rglob("*")):
+                if path.is_file():
+                    files[f"{index}.libs/{path.relative_to(libraries).as_posix()}"] = (
+                        digest_once(path)
+                    )
+    return {
+        "version": version,
+        "importable": True,
+        "files": len(files),
+        "sha256": key(files),
+    }
+
+
+def kernel_state():
+    """Only inspect already-loaded native adapters; never import GPU providers."""
+    names = (
+        "boltz.model.layers.flashpairformer",
+        "boltz.model.layers.triangular_mult",
+        "boltz.model.layers.triangular_attention.primitives",
+    )
+    return {
+        name: getattr(sys.modules.get(name), "_kernel_failure", {}).get("reason")
+        is not None
+        for name in names
+    }
+
+
+def host_controls():
+    import torch
+
+    return {
+        "intraop_threads": torch.get_num_threads(),
+        "interop_threads": torch.get_num_interop_threads(),
+        "environment": {
+            name: os.environ.get(name)
+            for name in (
+                "OMP_NUM_THREADS",
+                "MKL_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS",
+                "NUMBA_NUM_THREADS",
+            )
+        },
+    }
 
 
 @lru_cache(maxsize=1)
@@ -93,17 +199,25 @@ def runtime_libraries() -> dict:
         "rdkit-chem": Path(rdchem.__file__),
         "torch-extension": Path(torch._C.__file__),
     }
+    for name in (
+        "numpy.linalg._umath_linalg",
+        "rdkit.Chem.rdDistGeom",
+        "rdkit.Chem.rdForceFieldHelpers",
+        "scipy.optimize._lsap",
+    ):
+        spec = importlib.util.find_spec(name)
+        if spec is not None and spec.origin:
+            paths[name] = Path(spec.origin)
     for path in sorted((Path(torch.__file__).parent / "lib").iterdir()):
         if path.is_file() and path.suffix in {".so", ".dylib", ".dll"}:
             paths["torch-lib/" + path.name] = path
-    return {name: digest(path) for name, path in paths.items()}
+    return {name: digest_once(path) for name, path in paths.items()}
 
 
-def runtime(backend: str, model_threads: int, indices=None) -> dict:
-    """Numerical controls; ordinals, UUIDs and identical-device counts are transport."""
+def _runtime_controls(kind, model_threads):
+    """Host-known controls; these reads do not initialise an accelerator."""
     import torch
 
-    kind = "cuda" if backend == "gpu" else backend
     if kind not in {"cpu", "cuda", "mps", "xpu"}:
         raise OutputConflict(
             "record-v1 requires an explicit cpu/gpu/mps/xpu accelerator"
@@ -113,10 +227,10 @@ def runtime(backend: str, model_threads: int, indices=None) -> dict:
         "backend": kind,
         "libraries": runtime_libraries(),
         "torch_build": torch.__config__.show(),
+        "default_dtype": str(torch.get_default_dtype()),
         "matmul_precision": torch.get_float32_matmul_precision(),
         "deterministic": torch.are_deterministic_algorithms_enabled(),
         "deterministic_warn_only": torch.is_deterministic_algorithms_warn_only_enabled(),
-        "interop_threads": torch.get_num_interop_threads(),
         "environment": {
             name: value
             for name, value in sorted(os.environ.items())
@@ -125,8 +239,6 @@ def runtime(backend: str, model_threads: int, indices=None) -> dict:
             in {
                 "BOLTZ_DENOISER_CACHE",
                 "CUBLAS_WORKSPACE_CONFIG",
-                "OMP_NUM_THREADS",
-                "MKL_NUM_THREADS",
                 "NVIDIA_TF32_OVERRIDE",
                 "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE",
             }
@@ -136,6 +248,50 @@ def runtime(backend: str, model_threads: int, indices=None) -> dict:
     # initiating count, rather than Lightning's rank-dependent divided count.
     if kind == "cpu":
         result["model_threads"] = model_threads
+        result["interop_threads"] = torch.get_num_interop_threads()
+        result["mkl_threads"] = os.environ.get("MKL_NUM_THREADS")
+    if kind in {"cuda", "xpu"}:
+        result["kernel_software"] = {
+            name: _module_fingerprint(name, package)
+            for name, package in (
+                ("opt_core", "opt_core"),
+                ("cuequivariance_torch", "cuequivariance-torch"),
+                ("cuequivariance_ops_torch", "cuequivariance-ops-torch-cu13"),
+                ("cuequivariance_ops", "cuequivariance-ops-cu13"),
+                ("triton", "triton"),
+                ("flash_attn", "flash-attn"),
+            )
+        }
+    if kind == "cuda":
+        from boltz.model.layers.flashpairformer import tier
+
+        result.update(
+            flashpairformer_tier=tier(),
+            kernel_state=kernel_state(),
+            cudnn_benchmark=torch.backends.cudnn.benchmark,
+            cudnn_deterministic=torch.backends.cudnn.deterministic,
+            cudnn_tf32=torch.backends.cudnn.allow_tf32,
+            matmul_tf32=torch.backends.cuda.matmul.allow_tf32,
+            reduced_precision={
+                name: getattr(torch.backends.cuda.matmul, name)
+                for name in (
+                    "allow_fp16_reduced_precision_reduction",
+                    "allow_bf16_reduced_precision_reduction",
+                    "allow_fp16_accumulation",
+                )
+                if hasattr(torch.backends.cuda.matmul, name)
+            },
+        )
+    return result
+
+
+def runtime(backend: str, model_threads: int, indices=None) -> dict:
+    """Actual device facts plus effective numerical controls, without ordinals."""
+    import torch
+
+    kind = "cuda" if backend == "gpu" else backend
+    result = _runtime_controls(kind, model_threads)
+    if kind == "cpu":
         result["cpu"] = {
             "machine": __import__("platform").machine(),
             "capability": torch.backends.cpu.get_cpu_capability(),
@@ -187,10 +343,6 @@ def runtime(backend: str, model_threads: int, indices=None) -> dict:
                 cuda=torch.version.cuda,
                 cudnn=torch.backends.cudnn.version(),
                 driver=drivers[0],
-                cudnn_benchmark=torch.backends.cudnn.benchmark,
-                cudnn_deterministic=torch.backends.cudnn.deterministic,
-                cudnn_tf32=torch.backends.cudnn.allow_tf32,
-                matmul_tf32=torch.backends.cuda.matmul.allow_tf32,
             )
     else:
         import platform
@@ -248,7 +400,8 @@ def _runtime_child(connection, backend, threads, devices):
         )
         if kind in {"mps", "xpu"}:
             indices = indices[:1]
-        connection.send({"runtime": runtime(backend, threads, indices), "count": count})
+        facts = runtime(backend, threads, indices)
+        connection.send({"runtime": facts, "count": count})
     except BaseException as error:
         connection.send({"error": f"{type(error).__name__}: {error}"})
     finally:
@@ -258,6 +411,7 @@ def _runtime_child(connection, backend, threads, devices):
 def inspect_runtime(backend, threads, devices):
     if backend == "cpu":
         return runtime(backend, threads), devices
+    controls = _runtime_controls("cuda" if backend == "gpu" else backend, threads)
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     process = context.Process(
@@ -269,12 +423,25 @@ def inspect_runtime(backend, threads, devices):
         if not receiver.poll(60):
             process.terminate()
             raise OutputConflict("Timed out verifying accelerator runtime")
-        result = receiver.recv()
+        try:
+            result = receiver.recv()
+        except EOFError as error:
+            raise OutputConflict(
+                "Runtime probe exited without verified facts"
+            ) from error
     finally:
         receiver.close()
-        process.join()
+        process.join(5)
+        if process.is_alive():
+            process.kill()
+            process.join(5)
+        if process.is_alive():
+            raise OutputConflict("Runtime probe did not stop; no prediction dispatched")
     if "error" in result:
         raise OutputConflict(result["error"])
+    # Device interrogation is isolated, but desired numerical controls belong
+    # to this invocation, not to a fresh interpreter's defaults.
+    result["runtime"].update(controls)
     return result["runtime"], result["count"] if devices == -1 else devices
 
 
@@ -365,7 +532,8 @@ def typed_artifact(path: Path):
     return digest(path)
 
 
-def prepared_content(root: Path, record):
+def prepared_content(root: Path, record, artifacts):
+    """Scientific content from THIS record's explicit preparation inventory."""
     data = asdict(record)
     slot = data.pop("id")
     for chain in data["chains"]:
@@ -382,11 +550,12 @@ def prepared_content(root: Path, record):
         if template.get("threshold") == float("inf"):
             template["threshold"] = {"float": "+infinity"}
     files = {}
-    for path in sorted((root / "processed").rglob("*")):
+    for name in sorted(artifacts):
+        path = root / name
         if (
-            path.is_file()
+            name.startswith("processed/")
             and path.parent.name != "records"
-            and (path.stem == slot or path.name.startswith(slot + "_"))
+            and path.name != "manifest.json"
         ):
             relative = path.relative_to(root / "processed").as_posix()
             # Only an outer prefix is transport; preserve template/MSA association.
@@ -395,6 +564,183 @@ def prepared_content(root: Path, record):
             )
             files[relative] = typed_artifact(path)
     return {"record": data, "artifacts": files}
+
+
+def _preparation_view(path, stage, expected):
+    """Unique private template basenames, using the existing native parser."""
+    if path.suffix.lower() not in {".yaml", ".yml"}:
+        return path, [], set()
+    import yaml
+
+    schema = yaml.safe_load(path.read_text())
+    if not schema.get("templates"):
+        return path, [], set()
+
+    def absolute(value, field=None):
+        if isinstance(value, dict):
+            return {k: absolute(v, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [absolute(v, field) for v in value]
+        if (
+            isinstance(value, str)
+            and field in {"msa", "cif", "pdb", "path"}
+            and value not in {"", "empty"}
+        ):
+            return str((path.parent / value).resolve())
+        return value
+
+    schema = absolute(schema)
+    directory = stage / "input-view"
+    directory.mkdir()
+    order, default_chains = [], set()
+    for index, template in enumerate(schema["templates"]):
+        kind = "cif" if "cif" in template else "pdb"
+        source = Path(template[kind])
+        suffix = "." + kind + (".gz" if source.suffix.lower() == ".gz" else "")
+        alias = directory / (str(index) + suffix)
+        shutil.copyfile(source, alias)
+        if digest(alias) != expected["content"]["templates"][index][kind]["sha256"]:
+            raise OutputConflict(
+                "Template changed while constructing its preparation view"
+            )
+        template[kind] = str(alias)
+        order.append(alias.stem)
+        if template.get("template_id") is None:
+            default_chains.add(alias.stem)
+    view = directory / path.name
+    view.write_text(yaml.safe_dump(schema, sort_keys=False))
+    return view, order, default_chains
+
+
+def _normalise_template_names(root, record, order, default_chains):
+    """Record-private paths avoid concatenated record/template collisions.
+
+    Only new-policy private preparation stages use this. The parser, arrays,
+    explicit template order/associations and legacy/engine names stay unchanged.
+    """
+    names = order
+    mapping = {name: f"T/{index}" for index, name in enumerate(names)}
+    moves = []
+    for name, target in mapping.items():
+        source = root / "processed/templates" / f"{record.id}_{name}.npz"
+        temporary = source.with_name(uuid.uuid4().hex + ".tmp")
+        source.rename(temporary)
+        moves.append(
+            (temporary, root / "processed/templates" / f"{record.id}_{target}.npz")
+        )
+    for source, target in moves:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(target)
+    if record.templates is not None:
+        import numpy as np
+
+        chain_order = {}
+        for name in default_chains:
+            with np.load(
+                root / "processed/templates" / f"{record.id}_{mapping[name]}.npz",
+                allow_pickle=True,
+            ) as arrays:
+                chain_order[name] = {
+                    str(chain["name"]): index
+                    for index, chain in enumerate(arrays["chains"])
+                }
+        positions = {name: index for index, name in enumerate(names)}
+        queries = {}
+        for item in record.templates:
+            queries.setdefault(item.name, {})
+            queries[item.name].setdefault(item.query_chain, len(queries[item.name]))
+        # The native default template-chain traversal starts from a set. Resolve
+        # that implicit order from the actual file; explicit lists retain order.
+        indexed = sorted(
+            enumerate(record.templates),
+            key=lambda item: (
+                positions[item[1].name],
+                queries[item[1].name][item[1].query_chain]
+                if item[1].name in default_chains
+                else 0,
+                chain_order[item[1].name].get(item[1].template_chain, item[0])
+                if item[1].name in default_chains
+                else item[0],
+                item[0],
+            ),
+        )
+        record = replace(
+            record,
+            templates=[replace(t, name=mapping[t.name]) for _, t in indexed],
+        )
+    record.dump(root / "processed/records" / f"{record.id}.json")
+    return record
+
+
+def _normalise_msas(root, record):
+    """Bind each chain to MSA arrays, independently of source filenames."""
+    mapping, moves = {}, []
+    for chain in record.chains:
+        name = chain.msa_id
+        if name == -1 or name in mapping:
+            continue
+        source = root / "processed/msa" / f"{name}.npz"
+        identity = key(typed_artifact(source))
+        target_name = f"{record.id}_M/{identity}"
+        temporary = source.with_name(uuid.uuid4().hex + ".tmp")
+        source.rename(temporary)
+        moves.append(
+            (temporary, root / "processed/msa" / f"{target_name}.npz", identity)
+        )
+        mapping[name] = target_name
+    for source, target, identity in moves:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            if identity != key(typed_artifact(target)):
+                raise OutputConflict("Conflicting prepared MSA content")
+            source.unlink()
+        else:
+            source.rename(target)
+    record = replace(
+        record,
+        chains=[
+            replace(chain, msa_id=mapping.get(chain.msa_id, chain.msa_id))
+            for chain in record.chains
+        ],
+    )
+    record.dump(root / "processed/records" / f"{record.id}.json")
+    return record
+
+
+def _molecule_names(root, record, artifacts, mol_dir):
+    import numpy as np
+    import pickle
+    from boltz.data import const
+
+    names = set(const.canonical_tokens)
+    for relative in artifacts:
+        if relative.startswith(("processed/structures/", "processed/templates/")):
+            with np.load(root / relative, allow_pickle=True) as arrays:
+                names.update(str(name) for name in arrays["residues"]["name"])
+    with (root / "processed/mols" / f"{record.id}.pkl").open("rb") as stream:
+        extra = pickle.load(stream)  # noqa: S301 -- our own native preparation
+    names.difference_update(set(extra) - set(const.canonical_tokens))
+    return sorted(name for name in names if (mol_dir / f"{name}.pkl").is_file())
+
+
+def _assets(kwargs, names):
+    root = kwargs["mol_dir"].resolve()
+    molecules = {}
+    for name in names:
+        path = root / f"{name}.pkl"
+        if not path.resolve().is_relative_to(root) or not path.is_file():
+            raise OutputConflict(
+                f"Prepared molecule asset is missing or invalid: {name}"
+            )
+        molecules[name] = digest_once(path)
+    return {
+        "ccd": digest_once(kwargs["ccd_path"]) if not kwargs["boltz2"] else None,
+        "molecules": molecules,
+    }
+
+
+def _base_request(request):
+    return {k: v for k, v in request.items() if k != "assets"}
 
 
 def output_slot(record, phase):
@@ -407,6 +753,20 @@ def output_slot(record, phase):
 
 
 def _prepare_job(job):
+    try:
+        return _prepare_stage(job)
+    except OutputConflict:
+        raise
+    except Exception as error:
+        if not job[-1]["skip_bad_inputs"]:
+            raise
+        import click
+
+        click.echo(f"Skipping {job[1].name}: {error}")
+        return None
+
+
+def _prepare_stage(job):
     process_inputs, path, stage, request, kwargs = job
     from boltz.data.types import Record
 
@@ -414,8 +774,9 @@ def _prepare_job(job):
         raise OutputConflict(
             "Preparation worker source differs from its validated request"
         )
+    view, order, default_chains = _preparation_view(path, stage, request["input"])
     process_inputs(
-        data=[path],
+        data=[view],
         out_dir=stage / "artifacts",
         embedding_seed=EMBEDDING_SEED,
         **kwargs,
@@ -423,31 +784,73 @@ def _prepare_job(job):
     record_path = stage / "artifacts" / "processed" / "records" / (path.stem + ".json")
     if not record_path.exists():
         return None
-    record = Record.load(record_path)
-    content = prepared_content(stage / "artifacts", record)
+    if key(input_content(path)) != key(request["input"]):
+        raise OutputConflict("Input or associated asset changed during preparation")
+    record = _normalise_template_names(
+        stage / "artifacts", Record.load(record_path), order, default_chains
+    )
+    record = _normalise_msas(stage / "artifacts", record)
     (stage / "artifacts" / "processed" / "manifest.json").unlink()
+    artifacts = inventory(stage / "artifacts")
+    content = prepared_content(stage / "artifacts", record, artifacts)
+    names = _molecule_names(stage / "artifacts", record, artifacts, kwargs["mol_dir"])
+    request = {**request, "assets": _assets(kwargs, names)}
     ready(
         stage,
         request,
-        audit={"slot": path.stem, "input_sha256": digest(path), "content": content},
+        audit={
+            "slot": path.stem,
+            "input_sha256": digest(path),
+            "content": content,
+            "molecule_names": names,
+        },
+        artifacts=artifacts,
     )
     return stage
 
 
-def ready(stage: Path, request: dict, *, outcome="complete", audit=None):
+def ready(
+    stage: Path, request: dict, *, outcome="complete", audit=None, artifacts=None
+):
     """Commit readiness only after the writer has closed the full artifact set."""
     value = {
         "version": POLICY,
         "request": request,
         "request_sha256": key(request),
         "outcome": outcome,
-        "artifacts": inventory(stage / "artifacts"),
+        "artifacts": inventory(stage / "artifacts") if artifacts is None else artifacts,
         "audit": audit or {},
     }
     if outcome == "complete" and not value["artifacts"]:
         raise OutputConflict("Cannot complete an empty artifact stage")
+    value["scientific_sha256"] = _scientific_key(value)
     atomic_json(stage / "ready.json", value)
     return value
+
+
+def _scientific_key(value):
+    # Reporting, labels, host scheduling and timestamps are audit metadata.
+    return key(
+        {
+            "request": value["request_sha256"],
+            "execution": value["audit"].get("execution", {}),
+        }
+    )
+
+
+def _compatible_execution(value, request):
+    if value.get("scientific_sha256") != _scientific_key(value):
+        raise OutputConflict("Scientific execution receipt changed")
+    expected = request.get("runtime", {}).get("kernel_state")
+    if expected is not None:
+        actual = value["audit"].get("execution", {})
+        if (
+            actual.get("kernel_before") != expected
+            or actual.get("kernel_after") != expected
+        ):
+            raise OutputConflict(
+                "Native kernel fallback changed the verified numerical path; staged artifacts were retained. Use a stable kernel configuration in a fresh result directory."
+            )
 
 
 def verified(stage: Path):
@@ -455,6 +858,7 @@ def verified(stage: Path):
     if (
         value["version"] != POLICY
         or key(value["request"]) != value["request_sha256"]
+        or value.get("scientific_sha256") != _scientific_key(value)
         or inventory(stage / "artifacts") != value["artifacts"]
     ):
         raise OutputConflict(f"Staged artifacts changed: {stage}")
@@ -490,15 +894,75 @@ class Session:
     """One lock-holding coordinator's view of per-slot artifact receipts."""
 
     def __init__(self, root: Path):
+        # Digest reuse is invocation-local. No cached stat or package proof
+        # silently carries over to a later CLI call in the same interpreter.
+        _digest_unchanged.cache_clear()
+        _module_fingerprint.cache_clear()
+        runtime_libraries.cache_clear()
+        versions.cache_clear()
         self.root = root
         self.meta = root / RECORD_MARKER
         self.stages = self.meta / "stages"
         self.stages.mkdir(exist_ok=True)
         self.source = sources()
         self.errors = []
+        self.skipped_preparation = []
         self.prepared = {}
         self.eligible_structures = set()
         self.host_threads = None
+        self.host_audit = host_controls()
+        from boltz.upstream.contract import contract
+
+        self.corrections = contract()["feature_corrections"]
+        self._ready_by_request = None
+        self._ready_by_slot = None
+
+    def _index_ready(self):
+        """Parse retained ready metadata once, never once per requested input."""
+        if self._ready_by_request is not None:
+            return
+        self._ready_by_request, self._ready_by_slot = {}, {}
+        for marker in sorted(self.stages.rglob("ready.json")):
+            try:
+                value = json.loads(marker.read_text())
+                if (
+                    value["version"] != POLICY
+                    or key(value["request"]) != value["request_sha256"]
+                ):
+                    continue
+                self._remember_ready(marker.parent, value)
+            except (ValueError, KeyError, TypeError):
+                # Unknown/private partial evidence is retained, never promoted.
+                continue
+
+    def _remember_ready(self, stage, value):
+        phase, slot = value["request"]["phase"], value["audit"].get("slot")
+        if slot is None:
+            return
+        self._ready_by_request.setdefault(
+            (phase, slot, key(value["request"])), []
+        ).append((stage, value))
+        self._ready_by_slot.setdefault((phase, slot), []).append((stage, value))
+
+    def _preparation_request(self, slot, base, kwargs):
+        receipt = self.receipt("preparation", slot)
+        if receipt.exists():
+            value = json.loads(receipt.read_text())
+            if key(_base_request(value["request"])) != key(base):
+                raise OutputConflict(
+                    f"{slot}: incompatible preparation identity; use a fresh result directory"
+                )
+            return {**base, "assets": _assets(kwargs, value["audit"]["molecule_names"])}
+        self._index_ready()
+        for _, value in self._ready_by_slot.get(("preparation", slot), []):
+            if value["outcome"] == "complete" and key(
+                _base_request(value["request"])
+            ) == key(base):
+                return {
+                    **base,
+                    "assets": _assets(kwargs, value["audit"]["molecule_names"]),
+                }
+        return base
 
     def stage(self, label):
         path = self.stages / (label + "-" + uuid.uuid4().hex)
@@ -526,15 +990,13 @@ class Session:
                     raise OutputConflict(
                         f"{slot}: completed {phase} artifact changed: {path}"
                     )
+            _compatible_execution(value, request)
             return True
-        for marker in sorted(self.stages.rglob("ready.json")):
-            value = json.loads(marker.read_text())
-            if (
-                key(value["request"]) == key(request)
-                and value["outcome"] == "complete"
-                and value["audit"].get("slot") == slot
-            ):
-                publish(marker.parent, self.root, receipt, request)
+        self._index_ready()
+        for stage, value in self._ready_by_request.get((phase, slot, key(request)), []):
+            if value["outcome"] == "complete":
+                _compatible_execution(value, request)
+                publish(stage, self.root, receipt, request)
                 return True
         return False
 
@@ -554,10 +1016,6 @@ class Session:
         probe.unlink()
         if insensitive and len({p.stem.casefold() for p in inputs}) != len(inputs):
             raise OutputConflict("Input stems collide on this case-insensitive volume")
-        assets = {
-            "ccd": digest(kwargs["ccd_path"]) if not kwargs["boltz2"] else None,
-            "molecules": inventory(kwargs["mol_dir"]),
-        }
         settings = {
             name: kwargs[name]
             for name in (
@@ -569,22 +1027,52 @@ class Session:
         }
         records, jobs, admitted = [], [], []
         for path in sorted(inputs):
+            try:
+                content = input_content(path)
+            except Exception as error:
+                if not kwargs["skip_bad_inputs"]:
+                    raise
+                import click
+
+                click.echo(f"Skipping {path.name}: {error}")
+                self.skipped_preparation.append(path.stem)
+                continue
             request = {
                 "phase": "preparation",
                 "policy": POLICY,
                 "embedding_seed": EMBEDDING_SEED,
-                "input": input_content(path),
-                "assets": assets,
+                "input": content,
                 "settings": settings,
                 "sources": self.source,
-                "runtime": {"versions": versions(), "libraries": runtime_libraries()},
+                "runtime": {
+                    "versions": versions(),
+                    "libraries": runtime_libraries(),
+                },
+                "input_corrections": self.corrections,
             }
             slot = path.stem
             try:
+                request = self._preparation_request(slot, request, kwargs)
                 if not self.reuse("preparation", slot, request):
+                    if any(
+                        (
+                            self.root / "processed" / folder / f"{slot}{extension}"
+                        ).exists()
+                        for folder, extension in (
+                            ("records", ".json"),
+                            ("structures", ".npz"),
+                            ("constraints", ".npz"),
+                            ("mols", ".pkl"),
+                        )
+                    ):
+                        raise OutputConflict(
+                            f"{slot}: partial canonical preparation has no matching verified ready stage; use a fresh result directory"
+                        )
                     stage = self.stage("preparation-" + slot)
-                    jobs.append((process_inputs, path, stage, request, kwargs))
-                admitted.append((slot, request))
+                    jobs.append(
+                        (process_inputs, path, stage, _base_request(request), kwargs)
+                    )
+                admitted.append(slot)
             except OutputConflict as error:
                 self.errors.append(str(error))
         workers = min(kwargs["preprocessing_threads"], len(jobs))
@@ -594,6 +1082,7 @@ class Session:
                 for stage in pool.imap(_prepare_job, jobs):
                     if stage is not None:
                         value = verified(stage)
+                        self._remember_ready(stage, value)
                         publish(
                             stage,
                             self.root,
@@ -605,27 +1094,38 @@ class Session:
                 stage = _prepare_job(job)
                 if stage is not None:
                     value = verified(stage)
+                    self._remember_ready(stage, value)
                     publish(
                         stage,
                         self.root,
                         self.receipt("preparation", value["audit"]["slot"]),
                         value["request"],
                     )
-        for slot, request in admitted:
+        for slot in admitted:
             receipt_path = self.receipt("preparation", slot)
             if not receipt_path.exists():
-                self.errors.append(f"{slot}: preparation failed")
+                if kwargs["skip_bad_inputs"]:
+                    self.skipped_preparation.append(slot)
+                else:
+                    self.errors.append(f"{slot}: preparation failed")
                 continue
             receipt = json.loads(receipt_path.read_text())
             record = Record.load(self.root / "processed" / "records" / (slot + ".json"))
-            content = prepared_content(self.root, record)
+            content = prepared_content(self.root, record, receipt["artifacts"])
             if content != receipt["audit"]["content"]:
                 # JSON round-tripping represents dtype tuples as lists.
                 if key(content) != key(receipt["audit"]["content"]):
                     raise OutputConflict(
                         f"{slot}: preparation content differs from its receipt"
                     )
-            self.prepared[slot] = key(content)
+            self.prepared[slot] = key(
+                {
+                    "content": content,
+                    "assets": receipt["request"]["assets"],
+                    "policy": POLICY,
+                    "embedding_seed": EMBEDDING_SEED,
+                }
+            )
             records.append(record)
         manifest = Manifest(records)
         (self.root / "processed").mkdir(exist_ok=True)
@@ -649,6 +1149,7 @@ class Session:
                 "settings": settings,
                 "sources": self.source,
                 "runtime": runtime_facts,
+                "input_corrections": self.corrections,
             }
             if runtime_facts["backend"] != "cpu":
                 # Host core count is audited separately; feature threads are
@@ -688,18 +1189,36 @@ class Session:
                     if phase == "structure":
                         self.eligible_structures.add(record.id)
                 else:
+                    prediction_dir = self.root / "predictions" / record.id
+                    if phase == "structure":
+                        partial = prediction_dir.exists() and any(
+                            p.is_file() and not p.name.startswith("affinity_")
+                            for p in prediction_dir.iterdir()
+                        )
+                    else:
+                        from boltz.data.types import get_affinity_output_id
+
+                        partial = (
+                            prediction_dir
+                            / f"affinity_{get_affinity_output_id(record)}.json"
+                        ).exists()
+                    if partial:
+                        raise OutputConflict(
+                            f"{record.id}: partial canonical {phase} output has no matching verified ready stage; refusing model dispatch"
+                        )
                     pending.append(record)
                     requests[slot] = request
             except OutputConflict as error:
                 self.errors.append(str(error))
         context = {
-            "stage_root": str(self.stage(phase)),
+            "stage_root": str(self.stage(phase)) if pending else None,
             "requests": requests,
             "labels": labels,
             "phase": phase,
             "runtime": runtime_facts,
             "reporting": reporting,
             "host_threads": self.host_threads,
+            "host_controls": self.host_audit,
         }
         return Manifest(pending), context
 
@@ -712,16 +1231,22 @@ class Session:
             request = context["requests"].get(slot)
             if request is None or key(request) != key(value["request"]):
                 raise OutputConflict("Writer staged an unexpected request")
+            self._index_ready()
+            self._remember_ready(marker.parent, value)
             accounted.add(slot)
             if value["outcome"] == "complete":
-                publish(
-                    marker.parent,
-                    self.root,
-                    self.receipt(context["phase"], slot),
-                    request,
-                )
-                if context["phase"] == "structure":
-                    self.eligible_structures.add(slot)
+                try:
+                    _compatible_execution(value, request)
+                    publish(
+                        marker.parent,
+                        self.root,
+                        self.receipt(context["phase"], slot),
+                        request,
+                    )
+                    if context["phase"] == "structure":
+                        self.eligible_structures.add(slot)
+                except OutputConflict as error:
+                    self.errors.append(f"{context['labels'][slot]}: {error}")
             else:
                 self.errors.append(
                     f"{context['labels'][slot]}: {context['phase']} prediction failed"
@@ -787,6 +1312,16 @@ def staged_writer(function):
             )
         record = batch["record"][0]
         slot = output_slot(record, context["phase"])
+        request = context["requests"][slot]
+        from boltz.prediction.seeding import AUDIT_KEY
+
+        execution = prediction.get(AUDIT_KEY, {})
+        if (
+            not prediction["exception"]
+            and request.get("settings", {}).get("record_seed") is not None
+            and not execution
+        ):
+            raise OutputConflict("record-v1 prediction is missing its execution proof")
         stage = Path(context["stage_root"]) / (slot + "-" + uuid.uuid4().hex)
         output = stage / "artifacts" / "predictions"
         output.mkdir(parents=True)
@@ -811,6 +1346,9 @@ def staged_writer(function):
                     "slot": slot,
                     "reporting": context["reporting"],
                     "host_threads": context["host_threads"],
+                    "initiating_host_controls": context.get("host_controls"),
+                    "rank_host_controls": host_controls(),
+                    "execution": execution,
                 },
             )
             return result
