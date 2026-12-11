@@ -7,6 +7,7 @@ from boltz.data import const
 from boltz.model.layers.confidence_utils import (
     compute_aggregated_metric,
     compute_frame_pred,
+    compute_ipsae,
     compute_pae_summaries,
     compute_ptms,
     compute_unweighted_pae_summaries,
@@ -517,5 +518,9 @@ class ConfidenceHeads(nn.Module):
         ) = compute_unweighted_pae_summaries(
             out_dict["pae"], feats, multiplicity, frame_mask=frame_mask
         )
+        (
+            out_dict["pair_chains_ipsae"],
+            out_dict["pair_chains_ipsae_directional"],
+        ) = compute_ipsae(out_dict["pae"], feats, multiplicity, frame_mask=frame_mask)
 
         return out_dict

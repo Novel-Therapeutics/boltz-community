@@ -1203,6 +1203,8 @@ class Boltz1(LightningModule):
                     "complex_ipae_unweighted",
                     "chains_pae_unweighted",
                     "pair_chains_pae_unweighted",
+                    "pair_chains_ipsae",
+                    "pair_chains_ipsae_directional",
                     "complex_plddt",
                     "complex_iplddt",
                     "complex_pde",
