@@ -18,7 +18,7 @@ from boltz.data.parse.yaml import parse_yaml
 from boltz.data.tokenize.boltz2 import Boltz2Tokenizer
 from boltz.data.types import Record
 from boltz.main import process_inputs
-from boltz.prediction.provenance import Session
+from boltz.prediction.provenance import Session, key
 from boltz.upstream.output import record_output
 
 from .test_provenance import setup_session
@@ -65,7 +65,7 @@ def _mappings(record: Record) -> list[tuple[str, str]]:
     return [(item.query_chain, item.template_chain) for item in record.templates]
 
 
-def _assert_preparation(root: Path, names: tuple[str, str], workers: int) -> dict:
+def _assert_preparation(root: Path, names: tuple[str, ...], workers: int) -> dict:
     expected = [("Z", "B1"), ("M", "A1")]
     inputs, kwargs = setup_session(root, threads=workers, names=names)
     fixture = _fixture_pdb(root)
@@ -74,7 +74,8 @@ def _assert_preparation(root: Path, names: tuple[str, str], workers: int) -> dic
     second.write_text(fixture.read_text().replace("4.958", "7.958"))
     copied = root / "renamed-template.pdb"
     copied.write_bytes(fixture.read_bytes())
-    for path, first in zip(inputs, (fixture, copied), strict=True):
+    for path in inputs:
+        first = fixture if path == inputs[0] else copied
         implicit = {"pdb": str(first)}
         _write_input(
             path,
@@ -146,8 +147,9 @@ def _assert_preparation(root: Path, names: tuple[str, str], workers: int) -> dic
             for name, values in features.items():
                 if name != "visibility_ids":
                     torch.testing.assert_close(values[0], values[2], rtol=0, atol=0)
-        assert receipts[0]["audit"]["content"] == receipts[1]["audit"]["content"]
-        assert receipts[0]["scientific_sha256"] == receipts[1]["scientific_sha256"]
+        for receipt in receipts[1:]:
+            assert receipts[0]["audit"]["content"] == receipt["audit"]["content"]
+            assert receipts[0]["scientific_sha256"] == receipt["scientific_sha256"]
         return {
             "prepared": session.prepared[names[0]],
             "request_science": receipts[0]["scientific_sha256"],
@@ -164,7 +166,7 @@ def _exercise(root: Path, workers: int) -> None:
     # Force a fresh interpreter for preprocessing instead of inheriting a fork
     # parent's hash secret.
     multiprocessing.set_start_method("spawn")
-    names = ("a", "a_T") if workers == 1 else ("z_before", "a")
+    names = ("0", "a", "a_T") if workers == 1 else ("z_before", "2")
     evidence = _assert_preparation(root, names, workers)
     input_path = root / "direct.yaml"
     fixture = root / "template.pdb"
@@ -275,6 +277,63 @@ def test_template_order_across_hash_seeds_and_spawned_preparation(
     # The fixture makes the uncorrected candidate-order choice observable.
     assert dict(comparison[0].pop("legacy")) != dict(comparison[1].pop("legacy"))
     assert comparison[0] == comparison[1]
+
+
+def test_numeric_slot_binds_all_artifact_kinds_and_structure_request(
+    tmp_path: Path,
+) -> None:
+    """A numeric outer label keeps its template and all other prepared content."""
+    names = ("0", "renamed")
+    inputs, kwargs = setup_session(tmp_path, names=names)
+    template = _fixture_pdb(tmp_path)
+    msa = tmp_path / "input.a3m"
+    msa.write_text(">query\nAAA\n>one\nACA\n")
+    for path in inputs:
+        schema = yaml.safe_load(path.read_text())
+        schema["sequences"][0]["protein"]["msa"] = str(msa)
+        schema["templates"] = [
+            {"pdb": str(template), "chain_id": "A", "template_id": "B1"}
+        ]
+        schema["constraints"] = [{"pocket": {"binder": "L", "contacts": [["A", 1]]}}]
+        path.write_text(yaml.safe_dump(schema, sort_keys=False))
+    checkpoint = tmp_path / "checkpoint-identity"
+    checkpoint.write_bytes(b"synthetic identity only")
+
+    with record_output(tmp_path, "batch") as root:
+        session = Session(root)
+        records = session.prepare(
+            inputs, process_inputs=process_inputs, kwargs=kwargs
+        ).records
+        assert not session.errors and [record.id for record in records] == list(names)
+        first, second = [
+            json.loads(session.receipt("preparation", name).read_text())
+            for name in names
+        ]
+        content = first["audit"]["content"]
+        assert content == second["audit"]["content"]
+        assert first["scientific_sha256"] == second["scientific_sha256"]
+        assert {name.split("/")[0] for name in content["artifacts"]} == {
+            "constraints",
+            "mols",
+            "msa",
+            "structures",
+            "templates",
+        }
+        assert "templates/<slot>_T/0.npz" in content["artifacts"]
+        assert all(record.affinity.chain_name == "L" for record in records)
+        assert all(record.inference_options.pocket_constraints for record in records)
+        _, context = session.phase(
+            records,
+            phase="structure",
+            checkpoint=checkpoint,
+            settings={"seed": 19},
+            reporting={},
+            runtime_facts={"backend": "cpu"},
+        )
+        assert not session.errors and set(context["requests"]) == set(names)
+        first_request, second_request = (context["requests"][name] for name in names)
+        assert first_request["preparation"] == second_request["preparation"]
+        assert key(first_request) == key(second_request)
 
 
 if __name__ == "__main__":

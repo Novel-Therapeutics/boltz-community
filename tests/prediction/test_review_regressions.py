@@ -11,11 +11,61 @@ import numpy as np
 import pytest
 import torch
 
+from boltz.data.types import ChainInfo, Record, StructureInfo
 from boltz.main import cli, process_inputs
 from boltz.prediction import provenance
-from boltz.prediction.provenance import Session, ready
+from boltz.prediction.provenance import Session, prepared_content, ready
 from boltz.upstream.output import OutputConflict, record_output
 from .test_provenance import setup_session
+
+
+_MSA_KEY = "a2" * 32
+
+
+@pytest.mark.parametrize(
+    ("slot", "kind", "namespace", "filename"),
+    [
+        ("1", "templates", "T", "1.npz"),
+        (_MSA_KEY, "msa", "M", f"{_MSA_KEY}.npz"),
+    ],
+)
+def test_prepared_artifact_keeps_nested_key(tmp_path, slot, kind, namespace, filename):
+    msa_id = f"{slot}_M/{_MSA_KEY}" if kind == "msa" else -1
+    chain = ChainInfo(0, "A", 0, -1, msa_id, 1)
+    record = Record(slot, StructureInfo(), [chain], [])
+    relative = f"processed/{kind}/{slot}_{namespace}/{filename}"
+    artifact = tmp_path / relative
+    artifact.parent.mkdir(parents=True)
+    np.savez(artifact, value=np.array([1]))
+    content = prepared_content(tmp_path, record, [relative])
+    assert set(content["artifacts"]) == {f"{kind}/<slot>_{namespace}/{filename}"}
+    expected_msa = f"_M/{_MSA_KEY}" if kind == "msa" else -1
+    assert content["record"]["chains"][0]["msa_id"] == expected_msa
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "processed/templates/1_0.npz",
+        "processed/msa/1_T/input.npz",
+        "processed/structures/1.npz/extra.npz",
+        "processed/mols/other.pkl",
+        "processed/unexpected/1.npz",
+        "processed/records/other.json",
+    ],
+)
+def test_prepared_content_refuses_unexpected_artifact_layout(tmp_path, relative):
+    record = Record("1", StructureInfo(), [], [])
+    with pytest.raises(OutputConflict, match="unexpected prepared artifact layout"):
+        prepared_content(tmp_path, record, [relative])
+
+
+def test_prepared_content_refuses_unqualified_msa_identifier(tmp_path):
+    old_msa_id = "1_0"
+    chain = ChainInfo(0, "A", 0, -1, old_msa_id, 1)
+    record = Record("1", StructureInfo(), [chain], [])
+    with pytest.raises(OutputConflict, match="unexpected prepared MSA identifier"):
+        prepared_content(tmp_path, record, [])
 
 
 @pytest.mark.parametrize("names", [("a", "a_b"), ("a", "a_0")])

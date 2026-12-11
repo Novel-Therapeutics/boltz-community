@@ -534,37 +534,55 @@ def typed_artifact(path: Path):
     return digest(path)
 
 
+def _prepared_artifact_key(relative: str, slot: str) -> str:
+    """Read the slot-bearing component of a generated processed artifact path."""
+    kind, _, path = relative.partition("/")
+    outer, separator, nested = path.partition("/")
+    suffix = {
+        "structures": ".npz",
+        "constraints": ".npz",
+        "mols": ".pkl",
+        "templates": "_T",
+        "msa": "_M",
+    }.get(kind)
+    has_nested_key = kind in {"templates", "msa"}
+    if (
+        suffix is None
+        or outer != slot + suffix
+        or bool(separator) != has_nested_key
+        or (has_nested_key and not nested)
+    ):
+        raise OutputConflict(f"{slot}: unexpected prepared artifact layout: {relative}")
+    return f"{kind}/<slot>{suffix}{separator}{nested}"
+
+
 def prepared_content(root: Path, record, artifacts):
     """Scientific content from THIS record's explicit preparation inventory."""
     data = asdict(record)
     slot = data.pop("id")
+    msa_prefix = f"{slot}_M/"
     for chain in data["chains"]:
         msa = chain["msa_id"]
-        if isinstance(msa, str) and msa.startswith(slot + "_"):
-            chain["msa_id"] = msa[len(slot) :]
+        if msa == -1:
+            continue
+        if (
+            not isinstance(msa, str)
+            or not msa.startswith(msa_prefix)
+            or msa == msa_prefix
+        ):
+            raise OutputConflict(f"{slot}: unexpected prepared MSA identifier: {msa!r}")
+        chain["msa_id"] = msa[len(slot) :]
     if data.get("affinity") is not None:
         data["affinity"].pop("output_id", None)
-    # Template's scientific name identifies its association; outer record IDs
-    # are generated filename prefixes, not template identities.
     for template in data.get("templates") or []:
-        if template["name"].startswith(slot + "_"):
-            template["name"] = template["name"][len(slot) :]
         if template.get("threshold") == float("inf"):
             template["threshold"] = {"float": "+infinity"}
+    metadata = {f"processed/records/{slot}.json", "processed/manifest.json"}
     files = {}
     for name in sorted(artifacts):
-        path = root / name
-        if (
-            name.startswith("processed/")
-            and path.parent.name != "records"
-            and path.name != "manifest.json"
-        ):
-            relative = path.relative_to(root / "processed").as_posix()
-            # Only an outer prefix is transport; preserve template/MSA association.
-            relative = relative.replace("/" + slot + ".", "/<slot>.").replace(
-                "/" + slot + "_", "/<slot>_"
-            )
-            files[relative] = typed_artifact(path)
+        if name.startswith("processed/") and name not in metadata:
+            relative = _prepared_artifact_key(name.removeprefix("processed/"), slot)
+            files[relative] = typed_artifact(root / name)
     return {"record": data, "artifacts": files}
 
 
@@ -612,6 +630,7 @@ def _preparation_view(path, stage, expected):
     return view, aliases
 
 
+# _prepared_artifact_key reads the slot directories written by these normalizers.
 def _normalise_template_names(root, record, aliases):
     """Keep each parsed template entry in a record-private artifact path."""
     mapping = {name: f"T/{index}" for index, name in enumerate(aliases)}
