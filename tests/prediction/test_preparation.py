@@ -2,14 +2,19 @@
 
 import numpy as np
 import pytest
+import yaml
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
 from boltz.data.parse.fasta import parse_fasta
 from boltz.data.parse.schema import compute_3d_conformer
 from boltz.data.parse.yaml import parse_yaml
-from boltz.prediction.provenance import input_content
+from boltz.main import process_inputs
+from boltz.prediction.provenance import Session, digest, input_content
 from boltz.prediction.seeding import EMBEDDING_SEED
+from boltz.upstream.output import record_output
+from .test_provenance import setup_session
+from .test_template_order import _fixture_pdb
 
 
 @pytest.mark.parametrize("fallback", [False, True])
@@ -66,3 +71,57 @@ def test_input_relative_assets_are_content_associations(tmp_path, format):
         path.write_text(text)
         paths.append(path)
     assert input_content(paths[0]) == input_content(paths[1])
+
+
+def test_yaml_msa_and_template_asset_markers(tmp_path, monkeypatch):
+    inputs, kwargs = setup_session(tmp_path, names=("generated", "custom"))
+    source = _fixture_pdb(tmp_path)
+    a3m = tmp_path / "existing.a3m"
+    a3m.write_text(">query\nAAA\n>one\nACA\n")
+    (tmp_path / "auto").symlink_to(a3m.name)
+    for path, msa in zip(inputs, ("", "auto"), strict=True):
+        schema = yaml.safe_load(path.read_text())
+        schema["sequences"][0]["protein"]["msa"] = msa
+        schema["templates"] = [{"pdb": source.name}]
+        path.write_text(yaml.safe_dump(schema, sort_keys=False))
+    generated, custom = [input_content(path)["content"] for path in inputs]
+    assert generated["sequences"][0]["protein"]["msa"] == ""
+    assert custom["sequences"][0]["protein"]["msa"] == {
+        "type": ".a3m",
+        "sha256": digest(a3m),
+    }
+
+    generated_calls = []
+
+    def local_msa(*, msa_dir, data, **_):
+        generated_calls.append(data)
+        for name, sequence in data.items():
+            (msa_dir / f"{name}.csv").write_text(f"sequence,key\n{sequence},0\n")
+
+    monkeypatch.setattr("boltz.main.compute_msa", local_msa)
+    with record_output(tmp_path, "batch") as root:
+        session = Session(root)
+        records = session.prepare(
+            inputs,
+            process_inputs=process_inputs,
+            kwargs={**kwargs, "use_msa_server": True},
+        ).records
+        assert not session.errors and {record.id for record in records} == {
+            "generated",
+            "custom",
+        }
+        assert generated_calls == [{"generated_0": "AAA"}]
+        assert all(
+            record.chains[0].msa_id.startswith(f"{record.id}_M/") for record in records
+        )
+
+    # Sentinel-looking names in template fields always denote real assets.
+    extensionless = tmp_path / "literal" / "auto"
+    extensionless.parent.mkdir()
+    extensionless.write_bytes(b"synthetic CIF content for request identity")
+    identity_input = extensionless.with_name("example.yaml")
+    identity_input.write_text("templates:\n  - cif: auto\n")
+    assert input_content(identity_input)["content"]["templates"][0]["cif"] == {
+        "type": "",
+        "sha256": digest(extensionless),
+    }

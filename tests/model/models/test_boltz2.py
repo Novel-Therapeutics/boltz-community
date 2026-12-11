@@ -1,6 +1,3 @@
-from types import SimpleNamespace
-
-import torch
 from torch import nn
 
 from boltz.model.models import boltz2
@@ -57,14 +54,3 @@ def test_boltz2_stores_validate_structure(monkeypatch):
         model = _minimal_boltz2(validate_structure)
 
         assert model.validate_structure is validate_structure
-
-
-def test_legacy_predict_batches_do_not_replay_the_first_batch_random_state():
-    model = SimpleNamespace()
-
-    boltz2.Boltz2.on_predict_batch_start(model, batch=None, batch_idx=0)
-    first = torch.rand(4)
-    torch.rand(4)
-    boltz2.Boltz2.on_predict_batch_start(model, batch=None, batch_idx=1)
-
-    assert not torch.equal(torch.rand(4), first)

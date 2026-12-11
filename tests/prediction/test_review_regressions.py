@@ -10,6 +10,7 @@ from click.testing import CliRunner
 import numpy as np
 import pytest
 import torch
+from yaml.parser import ParserError
 
 from boltz.data.types import ChainInfo, Record, StructureInfo
 from boltz.main import cli, process_inputs
@@ -370,5 +371,5 @@ def test_skip_bad_inputs_preserves_successful_preparation_and_default_fail_fast(
         assert session.skipped_preparation == ["bad"] and not session.errors
     with record_output(tmp_path / "strict", "batch") as root:
         session = Session(root)
-        with pytest.raises(Exception):
+        with pytest.raises(ParserError, match="expected"):
             session.prepare(inputs, process_inputs=process_inputs, kwargs=kwargs)

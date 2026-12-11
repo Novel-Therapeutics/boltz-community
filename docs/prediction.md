@@ -215,9 +215,10 @@ chain, for example A1, A2, B1. When both lists are supplied, Boltz pairs their
 entries in the given order. When either list is omitted, Boltz uses sequence
 alignment scores to find an optimal assignment among the candidates.
 
-With native `record-v1`, Boltz fills omitted query candidates in input chain
-order and omitted template candidates in parsed file chain order. A list you
-supply keeps its order. The existing assignment solver optimizes the ordered
+With native `record-v1`, Boltz fills omitted query candidates in parsed chain
+order. The parser visits entities in first-appearance order, then their chains
+in input order. It fills omitted template candidates in parsed file chain order.
+A list you supply keeps its order. The existing assignment solver optimizes the ordered
 score matrix. When candidate counts differ, it pairs up to the smaller count.
 A unique optimal assignment has the same chain associations regardless of
 candidate order. When several assignments have the same optimal score, the

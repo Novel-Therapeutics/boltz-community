@@ -9,7 +9,9 @@ import time
 
 import pytest
 
-from boltz.prediction.provenance import Session, atomic_json, ready
+from boltz.prediction import provenance
+from boltz.prediction.provenance import Session, atomic_json, runtime, verified
+from boltz.prediction.seeding import AUDIT_KEY, configuration
 from boltz.upstream.output import OutputConflict, record_output
 from .test_record_integration import parsed_inputs
 
@@ -22,7 +24,7 @@ def _wait_file(path, timeout=30):
         time.sleep(0.02)
 
 
-def _private_writer(prepared, stage, gate, done):
+def _private_writer(prepared, result, context, gate, done):
     import torch
     from boltz.data.types import Record, Structure
     from boltz.data.write.writer import BoltzWriter
@@ -32,20 +34,15 @@ def _private_writer(prepared, stage, gate, done):
     structure = Structure.load(prepared / "processed/structures/a.npz")
     writer = BoltzWriter(
         prepared / "processed/structures",
-        stage / "artifacts",
-        record_context={
-            "stage_root": str(stage),
-            "requests": {"a": {"phase": "structure"}},
-            "phase": "structure",
-            "reporting": {},
-            "host_threads": 1,
-        },
+        result / "predictions",
+        record_context=context,
     )
     writer.write_on_batch_end(
         None,
         None,
         {
             "exception": False,
+            AUDIT_KEY: {"kernel_before": {}, "kernel_after": {}},
             "coords": torch.tensor(structure.atoms["coords"]).unsqueeze(0),
             "masks": torch.ones(1, len(structure.atoms)),
         },
@@ -57,31 +54,74 @@ def _private_writer(prepared, stage, gate, done):
     done.touch()
 
 
-def _private_preparation(prepared, stage, gate, done):
-    from boltz.main import process_inputs
-    from boltz.prediction.seeding import EMBEDDING_SEED
-
+def _private_preparation(job, gate, done):
     _wait_file(gate)
-    process_inputs(
-        data=[prepared.parent / "a.yaml"],
-        out_dir=stage / "artifacts",
-        ccd_path=prepared.parent / "ccd.pkl",
-        mol_dir=prepared.parent / "mols",
-        msa_server_url="unused",
-        msa_pairing_strategy="greedy",
-        embedding_seed=EMBEDDING_SEED,
-    )
-    ready(stage, {"phase": "preparation"})
+    assert provenance._prepare_job(job) == job[2]
     done.touch()
 
 
+def _capture_preparation_job(session, assets):
+    from boltz.main import process_inputs
+
+    class DispatchReached(Exception):
+        pass
+
+    captured = []
+
+    def capture(job):
+        captured.append(job)
+        raise DispatchReached
+
+    kwargs = {
+        "ccd_path": assets / "ccd.pkl",
+        "mol_dir": assets / "mols",
+        "msa_server_url": "unused",
+        "msa_pairing_strategy": "greedy",
+        "max_msa_seqs": 8192,
+        "boltz2": False,
+        "use_msa_server": False,
+        "preprocessing_threads": 1,
+        "skip_bad_inputs": False,
+    }
+    # Capture the actual dispatch tuple before a worker writes anything.
+    from unittest.mock import patch
+
+    with patch.object(provenance, "_prepare_job", capture):
+        try:
+            session.prepare(
+                [assets / "a.yaml"], process_inputs=process_inputs, kwargs=kwargs
+            )
+        except DispatchReached:
+            return captured[0]
+    raise AssertionError("Session.prepare did not dispatch the test input")
+
+
 def _coordinator(root, prepared, method, kind, info, gate, done):
+    from boltz.data.types import Record
+
     with record_output(root, "isolated") as result:
-        stage = Session(result).stage(kind)
-        target = _private_preparation if kind == "preparation" else _private_writer
-        child = multiprocessing.get_context(method).Process(
-            target=target, args=(prepared, stage, gate, done)
-        )
+        session = Session(result)
+        if kind == "preparation":
+            job = _capture_preparation_job(session, prepared.parent)
+            stage = job[2]
+            target, args = _private_preparation, (job, gate, done)
+        else:
+            record = Record.load(prepared / "processed/records/a.json")
+            checkpoint = prepared.parent / "identity"
+            checkpoint.write_bytes(b"synthetic identity only")
+            session.prepared[record.id] = "test-structure"
+            session.host_threads = 1
+            _, context = session.phase(
+                [record],
+                phase="structure",
+                checkpoint=checkpoint,
+                settings={"record_seed": configuration(17, 1)},
+                reporting={},
+                runtime_facts=runtime("cpu", 1),
+            )
+            stage = Path(context["stage_root"])
+            target, args = _private_writer, (prepared, result, context, gate, done)
+        child = multiprocessing.get_context(method).Process(target=target, args=args)
         child.start()
         atomic_json(info, {"child": child.pid, "stage": str(stage)})
         child.join()
@@ -122,7 +162,7 @@ def test_orphaned_real_workers_cannot_publish_canonical_outputs(tmp_path, method
                 gate.touch()
                 _wait_file(done)
                 assert not (result / "processed").exists()
-                assert not (result / "predictions").exists()
+                assert not list((result / "predictions").rglob("*"))
         deadline = time.monotonic() + 10
         while True:
             try:
@@ -133,8 +173,14 @@ def test_orphaned_real_workers_cannot_publish_canonical_outputs(tmp_path, method
                     raise
                 time.sleep(0.02)
         assert not (result / "processed").exists()
-        assert not (result / "predictions").exists()
-        assert list(Path(state["stage"]).rglob("ready.json"))
+        assert not list((result / "predictions").rglob("*"))
+        stages = list(Path(state["stage"]).rglob("ready.json"))
+        assert len(stages) == 1
+        receipt = verified(stages[0].parent)
+        assert receipt["outcome"] == "complete" and receipt["audit"]["slot"] == "a"
+        assert receipt["request"]["phase"] == (
+            "preparation" if kind == "preparation" else "structure"
+        )
     finally:
         if parent.is_alive():
             parent.terminate()

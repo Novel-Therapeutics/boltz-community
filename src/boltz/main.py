@@ -990,7 +990,7 @@ def process_inputs(
     preprocessing_threads: int, optional
         The number of threads to use for preprocessing, by default 1.
     ordered_template_candidates: bool, optional
-        Enumerate omitted YAML template candidates in input and parsed-file order.
+        Enumerate omitted YAML template candidates in parsed query and file chain order.
 
     Returns
     -------
@@ -1690,6 +1690,8 @@ def predict(  # noqa: C901, PLR0915, PLR0912
     manifest = Manifest.load(out_dir / "processed" / "manifest.json")
 
     if not manifest.records:
+        if session is not None and session.errors:
+            raise click.ClickException("\n".join(session.errors))
         raise click.ClickException(
             "No inputs were successfully processed. "
             "Check the error messages above for details."

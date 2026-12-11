@@ -447,6 +447,15 @@ def inspect_runtime(backend, threads, devices):
     return result["runtime"], result["count"] if devices == -1 else devices
 
 
+def _yaml_asset_path(parent: Path, value, field: str | None) -> Path | None:
+    """Use the same input-relative paths for scientific identity and staging."""
+    if not isinstance(value, str) or field not in {"msa", "cif", "pdb", "path"}:
+        return None
+    if field == "msa" and value in {"", "empty"}:
+        return None
+    return (parent / value).resolve()
+
+
 def input_content(path: Path):
     """Typed input plus associated file bytes; filenames are only associations."""
     if path.suffix.lower() in {".yaml", ".yml"}:
@@ -459,13 +468,8 @@ def input_content(path: Path):
                 return {k: associated(v, k) for k, v in value.items()}
             if isinstance(value, list):
                 return [associated(v, field) for v in value]
-            if (
-                isinstance(value, str)
-                and field in {"msa", "cif", "pdb", "path"}
-                and value not in {"empty", "auto"}
-            ):
-                asset = (path.parent / value).resolve()
-                # Match parse_boltz_schema's input-relative asset resolution.
+            asset = _yaml_asset_path(path.parent, value, field)
+            if asset is not None:
                 if asset.is_file():
                     return {"type": asset.suffix.lower(), "sha256": digest(asset)}
                 raise OutputConflict(f"Input asset not found: {asset}")
@@ -601,13 +605,8 @@ def _preparation_view(path, stage, expected):
             return {k: absolute(v, k) for k, v in value.items()}
         if isinstance(value, list):
             return [absolute(v, field) for v in value]
-        if (
-            isinstance(value, str)
-            and field in {"msa", "cif", "pdb", "path"}
-            and value not in {"", "empty"}
-        ):
-            return str((path.parent / value).resolve())
-        return value
+        asset = _yaml_asset_path(path.parent, value, field)
+        return str(asset) if asset is not None else value
 
     schema = absolute(schema)
     directory = stage / "input-view"
@@ -1168,13 +1167,13 @@ class Session:
             try:
                 reused = self.reuse(phase, slot, request)
                 if reused:
+                    if phase == "structure":
+                        self.eligible_structures.add(record.id)
                     receipt = json.loads(self.receipt(phase, slot).read_text())
                     if receipt["audit"].get("reporting") != reporting:
                         raise OutputConflict(
                             f"{slot}: reporting change cannot be materialized from retained outputs; use existing raw artifacts for downstream reporting"
                         )
-                    if phase == "structure":
-                        self.eligible_structures.add(record.id)
                 else:
                     prediction_dir = self.root / "predictions" / record.id
                     if phase == "structure":

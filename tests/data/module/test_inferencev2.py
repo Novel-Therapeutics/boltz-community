@@ -1,13 +1,12 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-import torch
 
 from boltz.data.module.inferencev2 import (
     Boltz2InferenceDataModule,
 )
 from boltz.data.types import Manifest
+from boltz.prediction.seeding import configuration
 
 
 def test_predict_dataloader_uses_configured_batch_size(
@@ -62,34 +61,25 @@ def test_affinity_predict_dataloader_rejects_batch_size_above_one(
         )
 
 
-def test_record_scope_does_not_depend_on_worker_seed(
-    monkeypatch: pytest.MonkeyPatch,
+def test_record_dataloader_refuses_incompatible_phase_and_batch_size(
+    tmp_path, monkeypatch
 ):
-    base_seed = 1234
-    monkeypatch.setattr(
-        "torch.utils.data.get_worker_info",
-        lambda: SimpleNamespace(id=2, seed=base_seed + 2),
+    kwargs = dict(
+        manifest=Manifest(records=[]),
+        target_dir=tmp_path / "structures",
+        msa_dir=tmp_path / "msa",
+        mol_dir=tmp_path / "mols",
+        num_workers=0,
     )
-
-    from boltz.prediction.seeding import configuration, rng_scope
-
-    policy = configuration(base_seed, 1)
-    with rng_scope(policy, features=True):
-        draws = torch.rand(5)
-    torch.rand(7)
-    with rng_scope(policy, features=True):
-        assert torch.equal(draws, torch.rand(5))
-
-
-def test_record_scope_outside_a_worker_restores_the_state(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr("torch.utils.data.get_worker_info", lambda: None)
-
-    state = torch.get_rng_state()
-    from boltz.prediction.seeding import configuration, rng_scope
-
-    with rng_scope(configuration(0, 1), features=True):
-        torch.rand(5)
-
-    assert torch.equal(torch.get_rng_state(), state)
+    with pytest.raises(ValueError, match="record-v1 requires batch_size=1"):
+        Boltz2InferenceDataModule(
+            **kwargs, batch_size=2, record_seed=configuration(1, 1)
+        )
+    loader_module = Boltz2InferenceDataModule(
+        **kwargs, affinity=True, record_seed=configuration(1, 1)
+    )
+    # Phase validation belongs to the dataset built by the data module. Supply
+    # the canonical map here only to keep this refusal independent of assets.
+    monkeypatch.setattr("boltz.data.module.inferencev2.load_canonicals", lambda _: {})
+    with pytest.raises(ValueError, match="record-v1 loader phase mismatch"):
+        loader_module.predict_dataloader()

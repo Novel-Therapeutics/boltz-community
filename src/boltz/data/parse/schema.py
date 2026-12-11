@@ -1112,7 +1112,7 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
     boltz2: bool
         Whether to parse the input for Boltz2.
     ordered_template_candidates : bool
-        Enumerate omitted template candidates in input and parsed-file order.
+        Enumerate omitted template candidates in parsed query and file chain order.
 
     Returns
     -------

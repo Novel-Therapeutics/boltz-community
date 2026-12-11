@@ -6,6 +6,12 @@ weights, CCD downloads, MSA requests or accelerator inference are used.
 
 import json
 import pickle
+import random
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -21,6 +27,7 @@ from boltz.data.write.writer import BoltzAffinityWriter, BoltzWriter
 from boltz.main import process_inputs
 from boltz.model.models.boltz1 import Boltz1
 from boltz.model.models.boltz2 import Boltz2
+from boltz.model.modules.utils import center_random_augmentation
 from boltz.prediction.seeding import EMBEDDING_SEED, configuration
 
 
@@ -311,7 +318,9 @@ def test_real_model_solo_folder_order_rename_and_reentry(tmp_path, boltz2):
         tmp_path / "changed",
         boltz2=boltz2,
     )
-    assert expected != numerical_outputs(tmp_path / "changed", "first")
+    changed = numerical_outputs(tmp_path / "changed", "first")
+    pae = "pae_<record>_model_0.npz"
+    assert not np.array_equal(expected[pae]["pae"], changed[pae]["pae"])
 
 
 @pytest.mark.parametrize("boltz2", [False, True])
@@ -348,6 +357,118 @@ def test_direct_policy_agreement_and_later_legacy_calls(tmp_path, boltz2):
         and not legacy_two["exception"]
     )
     assert not torch.equal(legacy_one["coords"], legacy_two["coords"])
+
+
+def _host_rng_state():
+    return random.getstate(), np.random.get_state(), torch.get_rng_state()
+
+
+def _assert_host_rng_state(expected):
+    actual = _host_rng_state()
+    assert actual[0] == expected[0]
+    np.testing.assert_equal(actual[1], expected[1])
+    assert torch.equal(actual[2], expected[2])
+
+
+@pytest.mark.parametrize("boltz2", [False, True])
+def test_real_dataset_scope_restores_rngs_and_threads(tmp_path, boltz2, monkeypatch):
+    prepared, mols, manifest = parsed_inputs(
+        tmp_path, boltz2=boltz2, names=("first", "second")
+    )
+    policy = configuration(18, 2)
+    dataset = (
+        data_module(prepared, mols, manifest.records, policy, boltz2=boltz2)
+        .predict_dataloader()
+        .dataset
+    )
+    original = dataset.featurizer.process
+    coords = torch.linspace(-32, 16, 300_000).reshape(1, 100_000, 3)
+    mask = torch.ones(1, 100_000)
+    observations = []
+    injected_failure = False
+
+    def observe(*args, **kwargs):
+        observations.append(
+            (
+                torch.get_num_threads(),
+                (random.random(), np.random.random(), torch.rand(()).item()),
+                center_random_augmentation(coords, mask),
+            )
+        )
+        features = original(*args, **kwargs)
+        if injected_failure:
+            raise RuntimeError("intentional error after real featurization")
+        return features
+
+    monkeypatch.setattr(dataset.featurizer, "process", observe)
+    torch.set_num_threads(2)
+    try:
+        before = _host_rng_state()
+        first = {index: dataset[index]["ref_pos"] for index in (0, 1)}
+        _assert_host_rng_state(before)
+        assert torch.get_num_threads() == 2
+        random.random()
+        np.random.random()
+        torch.rand(11)
+        before = _host_rng_state()
+        second = {index: dataset[index]["ref_pos"] for index in (1, 0)}
+        _assert_host_rng_state(before)
+        assert torch.get_num_threads() == 2
+        for index in first:
+            assert torch.equal(first[index], second[index])
+        for left, right in zip(observations[:2], observations[2:][::-1], strict=True):
+            assert left[:2] == right[:2] and left[0] == 1
+            assert torch.equal(left[2], right[2])
+
+        dataset.record_seed = configuration(19, 2)
+        assert not torch.equal(first[0], dataset[0]["ref_pos"])
+        _assert_host_rng_state(before)
+        injected_failure = True
+        with pytest.raises(
+            RuntimeError, match="intentional error after real featurization"
+        ):
+            dataset[0]
+        assert observations[-1][0] == 1
+        _assert_host_rng_state(before)
+        assert torch.get_num_threads() == 2
+    finally:
+        torch.set_num_threads(1)
+
+
+@pytest.mark.parametrize("boltz2", [False, True])
+def test_real_legacy_wrappers_preserve_outputs_and_draws(tmp_path, boltz2):
+    prepared, mols, manifest = parsed_inputs(tmp_path, boltz2=boltz2, names=("a",))
+    loader = data_module(
+        prepared, mols, manifest.records, None, boltz2=boltz2
+    ).predict_dataloader()
+    dataset = loader.dataset
+    model = small_model(boltz2, None)
+    del model.predict_args["record_seed"]
+
+    def compare(wrapped, unwrapped):
+        python_state, numpy_state, torch_state = _host_rng_state()
+        wrapped_output = wrapped()
+        after = _host_rng_state()
+        assert not torch.equal(after[2], torch_state)
+        random.setstate(python_state)
+        np.random.set_state(numpy_state)
+        torch.set_rng_state(torch_state)
+        direct_output = unwrapped()
+        _assert_host_rng_state(after)
+        if "record" in wrapped_output:
+            assert wrapped_output.pop("record") == direct_output.pop("record")
+        assert wrapped_output.keys() == direct_output.keys()
+        torch.testing.assert_close(
+            wrapped_output, direct_output, rtol=0, atol=0, equal_nan=True
+        )
+
+    compare(lambda: dataset[0], lambda: dataset.__getitem__.__wrapped__(dataset, 0))
+    batch = next(iter(loader))
+    with torch.inference_mode():
+        compare(
+            lambda: model.predict_step(batch, 0),
+            lambda: model.predict_step.__wrapped__(model, batch, 0),
+        )
 
 
 @pytest.mark.parametrize("boltz2", [False, True])
@@ -429,13 +550,63 @@ def test_real_affinity_has_its_own_reentrant_record_stream(tmp_path):
         )
 
 
+def run_owned_distributed(module, target, *args, unset_omp=False):
+    """Bound a fork-DDP probe and clean every process in its owned group."""
+    code = (
+        "from importlib import import_module; import sys; "
+        "getattr(import_module(sys.argv[1]), sys.argv[2])(*sys.argv[3:])"
+    )
+    env = {
+        **os.environ,
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "PYTHONPATH": str(Path(__file__).parents[1])
+        + os.pathsep
+        + os.environ.get("PYTHONPATH", ""),
+    }
+    if unset_omp:
+        env.pop("OMP_NUM_THREADS", None)
+    process = subprocess.Popen(
+        [sys.executable, "-c", code, module, target, *map(str, args)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        output, _ = process.communicate(timeout=90)
+        return process.returncode, output
+    except subprocess.TimeoutExpired as error:
+        pytest.fail(f"owned distributed probe {target} timed out: {error.output}")
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.communicate(timeout=10)
+
+
 @pytest.mark.parametrize("devices,known_failures", [(1, False), (2, False), (2, True)])
-@pytest.mark.skipif(
-    __import__("sys").platform == "win32", reason="CPU fork distributed probe"
-)
+@pytest.mark.skipif(sys.platform == "win32", reason="CPU fork distributed probe")
 def test_staged_real_models_publish_only_after_ranks_join_and_resume(
     tmp_path, devices, known_failures
 ):
+    if devices == 1:
+        _exercise_staged_models(tmp_path, devices, known_failures)
+    else:
+        status, output = run_owned_distributed(
+            __name__, "_staged_distributed_case", tmp_path, int(known_failures)
+        )
+        assert status == 0, output
+
+
+def _staged_distributed_case(root, known_failures):
+    torch.set_num_threads(1)
+    _exercise_staged_models(Path(root), 2, bool(int(known_failures)))
+
+
+def _exercise_staged_models(tmp_path, devices, known_failures):
     from boltz.prediction.provenance import Session, runtime
     from boltz.upstream.output import record_output
 

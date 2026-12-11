@@ -75,7 +75,7 @@ def _probe_record_output(root, stem):
 @contextmanager
 def record_output(root: Path, stem: str):
     """Hold admission for one native result, through publication and worker joins."""
-    root = root.expanduser()
+    root = root.expanduser().resolve()
     if (root / RUN_MARKER).exists():
         raise OutputConflict(f"{root} belongs to a boltz2-opt run.")
     root.mkdir(parents=True, exist_ok=True)
