@@ -799,17 +799,29 @@ def process_input(  # noqa: C901, PLR0912, PLR0915, D103
     structure_dir: Path,
     records_dir: Path,
     skip_bad_inputs: bool = False,
+    *,
+    embedding_seed: Optional[int] = None,
+    ordered_template_candidates: bool = False,
 ) -> Optional[str]:
     try:
         # Parse data
         if path.suffix.lower() in (".fa", ".fas", ".fasta"):
             from boltz.data.parse.fasta import parse_fasta
 
-            target = parse_fasta(path, ccd, mol_dir, boltz2)
+            target = parse_fasta(
+                path, ccd, mol_dir, boltz2, embedding_seed=embedding_seed
+            )
         elif path.suffix.lower() in (".yml", ".yaml"):
             from boltz.data.parse.yaml import parse_yaml
 
-            target = parse_yaml(path, ccd, mol_dir, boltz2)
+            target = parse_yaml(
+                path,
+                ccd,
+                mol_dir,
+                boltz2,
+                embedding_seed=embedding_seed,
+                ordered_template_candidates=ordered_template_candidates,
+            )
         elif path.is_dir():
             msg = f"Found directory {path} instead of .fasta or .yaml, skipping."
             raise RuntimeError(msg)  # noqa: TRY301
@@ -947,6 +959,9 @@ def process_inputs(
     boltz2: bool = False,
     preprocessing_threads: int = 1,
     skip_bad_inputs: bool = False,
+    *,
+    embedding_seed: Optional[int] = None,
+    ordered_template_candidates: bool = False,
 ) -> Manifest:
     """Process the input data and output directory.
 
@@ -974,6 +989,8 @@ def process_inputs(
         Whether to use Boltz2, by default False.
     preprocessing_threads: int, optional
         The number of threads to use for preprocessing, by default 1.
+    ordered_template_candidates: bool, optional
+        Enumerate omitted YAML template candidates in parsed query and file chain order.
 
     Returns
     -------
@@ -1065,6 +1082,8 @@ def process_inputs(
         structure_dir=structure_dir,
         records_dir=records_dir,
         skip_bad_inputs=skip_bad_inputs,
+        embedding_seed=embedding_seed,
+        ordered_template_candidates=ordered_template_candidates,
     )
 
     # Parse input data
@@ -1253,6 +1272,13 @@ def _records_with_stereocenters(processed: "BoltzProcessedInput") -> list[str]:
     help="Skip invalid inputs instead of aborting. Default: abort on first error.",
 )
 @click.option(
+    "--seed_policy",
+    type=click.Choice(["legacy", "record-v1"]),
+    default="legacy",
+    show_default=True,
+    help="Native per-input RNG policy. record-v1 requires --seed and --batch_size 1.",
+)
+@click.option(
     "--seed",
     type=int,
     help="Seed to use for random number generator.",
@@ -1431,6 +1457,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
     no_kernels: bool,
     flash_attn: bool,
     write_embeddings: bool,
+    seed_policy: str = "legacy",
 ) -> None:
     """Run predictions with Boltz."""
     from boltz.model.layers.denoiser_inference import cache_enabled
@@ -1456,6 +1483,24 @@ def predict(  # noqa: C901, PLR0915, PLR0912
     )
     from boltz.model.models.boltz1 import Boltz1
     from boltz.model.models.boltz2 import Boltz2
+
+    record_seed = None
+    session = None
+    if seed_policy == "record-v1":
+        from boltz.prediction.seeding import configuration
+
+        try:
+            record_seed = configuration(seed, torch.get_num_threads())
+        except ValueError as error:
+            raise click.UsageError(str(error)) from error
+        if batch_size != 1 or override:
+            raise click.UsageError(
+                "record-v1 requires --batch_size 1 and does not support --override"
+            )
+        if accelerator not in {"cpu", "gpu", "mps", "xpu"}:
+            raise click.UsageError("record-v1 supports only cpu/gpu/mps/xpu accelerators")
+    elif seed_policy != "legacy":
+        raise click.UsageError(f"Unsupported seed policy: {seed_policy}")
 
     # PyTorch 2.6+ defaults torch.load to weights_only=True, which rejects
     # Lightning checkpoints containing OmegaConf config objects and custom types.
@@ -1574,7 +1619,19 @@ def predict(  # noqa: C901, PLR0915, PLR0912
     from boltz.upstream.output import OutputConflict, prepare_native_output
 
     try:
-        out_dir = prepare_native_output(Path(out_dir).expanduser(), data.stem)
+        if record_seed is None:
+            out_dir = prepare_native_output(Path(out_dir).expanduser(), data.stem)
+        else:
+            from boltz.prediction.provenance import Session
+            from boltz.upstream.output import record_output
+
+            # Click closes this context after all ordinary worker joins, including
+            # on exceptions. Children receive only private stage paths.
+            out_dir = click.get_current_context().with_resource(
+                record_output(Path(out_dir), data.stem)
+            )
+            session = Session(out_dir)
+            session.host_threads = record_seed["model_threads"]
     except OutputConflict as error:
         raise click.ClickException(str(error)) from error
 
@@ -1603,9 +1660,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
     # Process inputs
     ccd_path = cache / "ccd.pkl"
     mol_dir = cache / "mols"
-    process_inputs(
-        data=data,
-        out_dir=out_dir,
+    preparation_kwargs = dict(
         ccd_path=ccd_path,
         mol_dir=mol_dir,
         use_msa_server=use_msa_server,
@@ -1621,20 +1676,36 @@ def predict(  # noqa: C901, PLR0915, PLR0912
         skip_bad_inputs=skip_bad_inputs,
     )
 
+    if session is None:
+        process_inputs(data=data, out_dir=out_dir, **preparation_kwargs)
+    else:
+        try:
+            session.prepare(
+                data, process_inputs=process_inputs, kwargs=preparation_kwargs
+            )
+        except OutputConflict as error:
+            raise click.ClickException(str(error)) from error
+
     # Load manifest
     manifest = Manifest.load(out_dir / "processed" / "manifest.json")
 
     if not manifest.records:
+        if session is not None and session.errors:
+            raise click.ClickException("\n".join(session.errors))
         raise click.ClickException(
             "No inputs were successfully processed. "
             "Check the error messages above for details."
         )
 
     # Filter out existing predictions
-    filtered_manifest = filter_inputs_structure(
-        manifest=manifest,
-        outdir=out_dir,
-        override=override,
+    filtered_manifest = (
+        manifest
+        if session is not None
+        else filter_inputs_structure(
+            manifest=manifest,
+            outdir=out_dir,
+            override=override,
+        )
     )
 
     # Load processed data
@@ -1674,7 +1745,17 @@ def predict(  # noqa: C901, PLR0915, PLR0912
     # Resolve Lightning's all-visible-GPUs shorthand before selecting DDP, so
     # its per-phase record limit also applies to --devices -1. Leave non-CUDA
     # accelerator selection and unavailable-device errors to Lightning.
-    if accelerator == "gpu" and devices == -1:
+    runtime_facts = None
+    if session is not None:
+        from boltz.prediction.provenance import inspect_runtime
+
+        try:
+            runtime_facts, devices = inspect_runtime(
+                accelerator, session.host_threads, devices
+            )
+        except OutputConflict as error:
+            raise click.ClickException(str(error)) from error
+    elif accelerator == "gpu" and devices == -1:
         available_devices = torch.cuda.device_count()
         if available_devices:
             devices = available_devices
@@ -1719,6 +1800,46 @@ def predict(  # noqa: C901, PLR0915, PLR0912
         use_paired_feature=model == "boltz2",
     )
 
+    structure_context = None
+    if session is not None:
+        checkpoint = (
+            Path(checkpoint).expanduser()
+            if checkpoint
+            else cache
+            / ("boltz2_conf.ckpt" if model == "boltz2" else "boltz1_conf.ckpt")
+        )
+        filtered_manifest, structure_context = session.phase(
+            manifest.records,
+            phase="structure",
+            checkpoint=checkpoint,
+            settings=dict(
+                model=model,
+                record_seed=record_seed,
+                recycling_steps=recycling_steps,
+                sampling_steps=sampling_steps,
+                diffusion_samples=diffusion_samples,
+                max_parallel_samples=max_parallel_samples,
+                diffusion=asdict(diffusion_params),
+                msa=asdict(msa_args),
+                pairformer=asdict(pairformer_args),
+                use_potentials=use_potentials,
+                no_kernels=no_kernels,
+                flash_attn=flash_attn,
+                method=method,
+                precision=32
+                if accelerator in ("cpu", "mps") or model == "boltz1"
+                else "bf16-mixed",
+            ),
+            reporting=dict(
+                output_format=output_format,
+                full_pae=write_full_pae,
+                full_pde=write_full_pde,
+                embeddings=write_embeddings,
+            ),
+            runtime_facts=runtime_facts,
+        )
+        processed.manifest = filtered_manifest
+
     # Create prediction writer
     pred_writer = BoltzWriter(
         data_dir=processed.targets_dir,
@@ -1726,6 +1847,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
         output_format=output_format,
         boltz2=model == "boltz2",
         write_embeddings=write_embeddings,
+        record_context=structure_context,
     )
 
     # MPS and CPU do not support bf16-mixed
@@ -1801,6 +1923,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
                 extra_mols_dir=processed.extra_mols_dir,
                 override_method=method,
                 pin_memory=pin_memory,
+                record_seed=record_seed,
             )
         else:
             data_module = BoltzInferenceDataModule(
@@ -1810,6 +1933,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
                 num_workers=num_workers,
                 constraints_dir=processed.constraints_dir,
                 pin_memory=pin_memory,
+                record_seed=record_seed,
             )
 
         # Load model
@@ -1829,6 +1953,8 @@ def predict(  # noqa: C901, PLR0915, PLR0912
             "write_full_pae": write_full_pae,
             "write_full_pde": write_full_pde,
         }
+        if record_seed is not None:
+            predict_args["record_seed"] = record_seed
 
         steering_args = BoltzSteeringParams()
         steering_args.fk_steering = use_potentials
@@ -1868,6 +1994,9 @@ def predict(  # noqa: C901, PLR0915, PLR0912
         except PredictionError as error:
             raise click.ClickException(str(error)) from error
 
+        if session is not None:
+            session.collect(structure_context)
+
         if pred_writer.models_failing_checks:
             hint = (
                 ""
@@ -1894,12 +2023,47 @@ def predict(  # noqa: C901, PLR0915, PLR0912
         )
 
         # Validate inputs
-        manifest_filtered = filter_inputs_affinity(
-            manifest=manifest_affinity,
-            outdir=out_dir,
-            override=override,
-        )
+        affinity_context = None
+        affinity_seed = None
+        if session is None:
+            manifest_filtered = filter_inputs_affinity(
+                manifest=manifest_affinity, outdir=out_dir, override=override
+            )
+        else:
+            from boltz.prediction.seeding import configuration
+
+            affinity_seed = configuration(seed, session.host_threads, "affinity")
+            affinity_checkpoint = (
+                Path(affinity_checkpoint).expanduser()
+                if affinity_checkpoint
+                else cache / "boltz2_aff.ckpt"
+            )
+            manifest_filtered, affinity_context = session.phase(
+                manifest_affinity.records,
+                phase="affinity",
+                checkpoint=affinity_checkpoint,
+                settings=dict(
+                    model="boltz2",
+                    record_seed=affinity_seed,
+                    recycling_steps=5,
+                    sampling_steps=sampling_steps_affinity,
+                    diffusion_samples=diffusion_samples_affinity,
+                    max_parallel_samples=_resolve_affinity_max_parallel_samples(
+                        max_parallel_samples, diffusion_samples_affinity
+                    ),
+                    diffusion=asdict(diffusion_params),
+                    msa=asdict(msa_args),
+                    pairformer=asdict(pairformer_args),
+                    steering=asdict(_affinity_steering_args(use_potentials)),
+                    affinity_mw_correction=affinity_mw_correction,
+                    precision=32 if accelerator in ("cpu", "mps") else "bf16-mixed",
+                ),
+                reporting={},
+                runtime_facts=runtime_facts,
+            )
         if not manifest_filtered.records:
+            if session is not None and session.errors:
+                raise click.ClickException("; ".join(session.errors))
             click.echo("Found existing affinity predictions for all inputs, skipping.")
             return
 
@@ -1913,6 +2077,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
         pred_writer = BoltzAffinityWriter(
             data_dir=processed.targets_dir,
             output_dir=out_dir / "predictions",
+            record_context=affinity_context,
         )
 
         data_module = Boltz2InferenceDataModule(
@@ -1929,6 +2094,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
             override_method="other",
             affinity=True,
             pin_memory=pin_memory,
+            record_seed=affinity_seed,
         )
 
         predict_affinity_args = {
@@ -1943,6 +2109,8 @@ def predict(  # noqa: C901, PLR0915, PLR0912
             "write_full_pae": False,
             "write_full_pde": False,
         }
+        if affinity_seed is not None:
+            predict_affinity_args["record_seed"] = affinity_seed
 
         # Load affinity model
         if affinity_checkpoint is None:
@@ -1977,6 +2145,12 @@ def predict(  # noqa: C901, PLR0915, PLR0912
             )
         except PredictionError as error:
             raise click.ClickException(str(error)) from error
+
+        if session is not None:
+            session.collect(affinity_context)
+
+    if session is not None and session.errors:
+        raise click.ClickException("; ".join(session.errors))
 
 
 if __name__ == "__main__":
