@@ -31,6 +31,10 @@ from boltz.model.modules.utils import center_random_augmentation
 from boltz.prediction.seeding import EMBEDDING_SEED, configuration
 
 
+# Aromatic ligand from test_inference_smoke.py::test_predict_affinity.
+TYROSINE_SMILES = "N[C@@H](Cc1ccc(O)cc1)C(=O)O"
+
+
 def synthetic_assets(root):
     """Named ALA chemistry, with a fixed nondegenerate conformer."""
     root.mkdir(parents=True, exist_ok=True)
@@ -71,7 +75,7 @@ def parsed_inputs(root, *, boltz2, names=("first", "second", "renamed"), ligand=
         path = root / (name + ".yaml")
         text = f"version: 1\nsequences:\n  - protein:\n      id: A\n      sequence: AAA\n      msa: {msa}\n"
         if ligand:
-            text += "  - ligand:\n      id: L\n      smiles: CCO\nproperties:\n  - affinity:\n      binder: L\n"
+            text += f"  - ligand:\n      id: L\n      smiles: '{TYROSINE_SMILES}'\nproperties:\n  - affinity:\n      binder: L\n"
         path.write_text(text)
         paths.append(path)
     output = root / "prepared"

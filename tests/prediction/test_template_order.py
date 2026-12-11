@@ -22,6 +22,7 @@ from boltz.prediction.provenance import Session, key
 from boltz.upstream.output import record_output
 
 from .test_provenance import setup_session
+from .test_record_integration import TYROSINE_SMILES
 
 _QUERY = ("Z", "M", "A")
 _TEMPLATE = ("B1", "A1")
@@ -32,17 +33,18 @@ def _write_input(
     path: Path,
     templates: list[dict],
     query: tuple[tuple[str, str], ...] = _TIED_QUERY,
+    *,
+    aromatic_ligand: bool = False,
 ) -> None:
+    sequences = [
+        {"protein": {"id": chain, "sequence": seq, "msa": "empty"}}
+        for chain, seq in query
+    ]
+    if aromatic_ligand:
+        sequences.append({"ligand": {"id": "L", "smiles": TYROSINE_SMILES}})
     path.write_text(
         yaml.safe_dump(
-            {
-                "version": 1,
-                "sequences": [
-                    {"protein": {"id": chain, "sequence": seq, "msa": "empty"}}
-                    for chain, seq in query
-                ],
-                "templates": templates,
-            },
+            {"version": 1, "sequences": sequences, "templates": templates},
             sort_keys=False,
         )
     )
@@ -90,6 +92,7 @@ def _assert_preparation(root: Path, names: tuple[str, ...], workers: int) -> dic
                 },
                 implicit,
             ],
+            aromatic_ligand=True,
         )
 
     with record_output(root, "batch") as output:
@@ -125,19 +128,20 @@ def _assert_preparation(root: Path, names: tuple[str, ...], workers: int) -> dic
             # Row 0 is the first multichain assignment, row 1 is the distinct
             # same-stem asset for chain A, and row 2 literally repeats row 0.
             torch.testing.assert_close(
-                features["template_ca"][..., 0],
+                features["template_ca"][:, :3, 0],
                 torch.tensor([[4.958, 1.458, 0], [0, 0, 7.958], [4.958, 1.458, 0]]),
             )
             torch.testing.assert_close(
-                features["template_mask"],
+                features["template_mask"][:, :3],
                 torch.tensor([[1, 1, 0], [0, 0, 1], [1, 1, 0]], dtype=torch.float32),
             )
             torch.testing.assert_close(
-                features["visibility_ids"],
+                features["visibility_ids"][:, :3],
                 torch.tensor(
                     [[0, 0, -3], [-1, -2, 1], [2, 2, -3]], dtype=torch.float32
                 ),
             )
+            assert not torch.any(features["template_mask"][:, 3:])
             assert features["template_force"].tolist() == [False, True, False]
             assert features["template_force_threshold"].tolist() == [
                 float("inf"),

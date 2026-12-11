@@ -2,18 +2,27 @@
 
 import shutil
 from pathlib import Path
+import pickle
 
+import numpy as np
 import pytest
+from rdkit import Chem
+import torch
 
 from boltz.main import process_inputs
+from boltz.prediction import provenance
 from boltz.prediction.provenance import (
     Session,
     inventory,
+    digest,
+    key,
     output_slot,
+    prepared_content,
     publish,
     ready,
     verified,
 )
+from boltz.prediction.seeding import EMBEDDING_SEED, configuration
 from boltz.upstream.output import (
     OutputConflict,
     RECORD_MARKER,
@@ -21,7 +30,7 @@ from boltz.upstream.output import (
     prepare_native_output,
     reserve_engine_output,
 )
-from .test_record_integration import synthetic_assets
+from .test_record_integration import TYROSINE_SMILES, data_module, synthetic_assets
 
 
 def setup_session(root, *, threads=1, names=("a", "b")):
@@ -41,7 +50,9 @@ def setup_session(root, *, threads=1, names=("a", "b")):
     for name in names:
         path = root / (name + ".yaml")
         path.write_text(
-            "version: 1\nsequences:\n  - protein:\n      id: A\n      sequence: AAA\n      msa: empty\n  - ligand:\n      id: L\n      smiles: CCO\nproperties:\n  - affinity:\n      binder: L\n"
+            "version: 1\nsequences:\n  - protein:\n      id: A\n      sequence: AAA\n      msa: empty\n"
+            f"  - ligand:\n      id: L\n      smiles: '{TYROSINE_SMILES}'\n"
+            "properties:\n  - affinity:\n      binder: L\n"
         )
         inputs.append(path)
     return inputs, kwargs
@@ -79,6 +90,196 @@ def test_preparation_receipts_ignore_slot_names_and_resume_without_parsing(
             inputs[:1], process_inputs=forbidden, kwargs=kwargs
         ).records
         assert "incompatible preparation" in mismatch.errors[0]
+
+
+def test_aromatic_preparation_and_features_match_renames_and_loader_workers(tmp_path):
+    inputs, kwargs = setup_session(
+        tmp_path, threads=2, names=("aromatic", "renamed", "separate")
+    )
+    inputs[-1].write_text(inputs[-1].read_text().replace("AAA", "AAAA"))
+    plain = tmp_path / "plain"
+    process_inputs(
+        data=inputs[:1], out_dir=plain, embedding_seed=EMBEDDING_SEED, **kwargs
+    )
+    native = (plain / "processed/mols/aromatic.pkl").read_bytes()
+    with record_output(tmp_path, "batch") as root:
+        session = Session(root)
+        records = session.prepare(
+            inputs[::-1], process_inputs=process_inputs, kwargs=kwargs
+        ).records
+        assert not session.errors
+        assert session.prepared["aromatic"] == session.prepared["renamed"]
+        assert session.prepared["aromatic"] != session.prepared["separate"]
+        for name in ("aromatic", "renamed"):
+            assert (root / f"processed/mols/{name}.pkl").read_bytes() == native
+            assert session.receipt("preparation", name).is_file()
+        policy = configuration(0, 1)
+        serial = data_module(root, kwargs["mol_dir"], records, policy, boltz2=True)
+        reordered = data_module(
+            root, kwargs["mol_dir"], records[::-1], policy, boltz2=True, workers=2
+        ).predict_dataloader()
+        reordered.multiprocessing_context = "spawn"
+        with torch.inference_mode():
+            expected = {
+                batch["record"][0].id: batch for batch in serial.predict_dataloader()
+            }
+            actual = {batch["record"][0].id: batch for batch in reordered}
+        assert list(actual) == list(expected)[::-1]
+        for name, features in actual.items():
+            for feature, tensor in features.items():
+                if isinstance(tensor, torch.Tensor):
+                    torch.testing.assert_close(
+                        tensor,
+                        expected[name][feature],
+                        rtol=0,
+                        atol=0,
+                        equal_nan=True,
+                        msg=f"{name}: {feature}",
+                    )
+        torch.testing.assert_close(
+            expected["aromatic"]["ref_pos"],
+            actual["renamed"]["ref_pos"],
+            rtol=0,
+            atol=0,
+        )
+
+
+def test_persisted_molecule_dependencies_change_prepared_identity(tmp_path):
+    inputs, kwargs = setup_session(tmp_path, names=("aromatic",))
+    with record_output(tmp_path, "batch") as root:
+        session = Session(root)
+        (record,) = session.prepare(
+            inputs, process_inputs=process_inputs, kwargs=kwargs
+        ).records
+        path = root / "processed/mols/aromatic.pkl"
+        native = path.read_bytes()
+        artifacts = inventory(root)
+
+        def persist(edit):
+            molecules = pickle.loads(native)
+            (mol,) = molecules.values()
+            edit(mol)
+            path.write_bytes(pickle.dumps(molecules))
+            return next(iter(pickle.loads(path.read_bytes()).values()))
+
+        def unchanged(mol):
+            pass
+
+        def features():
+            dataset = (
+                data_module(
+                    root, kwargs["mol_dir"], [record], configuration(0, 1), boltz2=True
+                )
+                .predict_dataloader()
+                .dataset
+            )
+            return dataset[0]["ref_pos"]
+
+        base = persist(unchanged)
+        baseline = key(prepared_content(root, record, artifacts))
+        ref_pos = features()
+        first, second, *_ = (a.GetIdx() for a in base.GetAtoms() if a.GetIsAromatic())
+        name_first, name_second = (
+            base.GetAtomWithIdx(i).GetProp("name") for i in (first, second)
+        )
+
+        def swap_names(mol):
+            mol.GetAtomWithIdx(first).SetProp("name", name_second)
+            mol.GetAtomWithIdx(second).SetProp("name", name_first)
+
+        reloaded = persist(swap_names)
+        assert reloaded.GetAtomWithIdx(first).GetProp("name") == name_second
+        changed = key(prepared_content(root, record, artifacts))
+        assert changed != baseline
+        assert not torch.equal(ref_pos, features())
+
+        position = base.GetConformer().GetAtomPosition(0)
+        next_x = float(np.nextafter(np.float32(position.x), np.float32(np.inf)))
+
+        def move_coordinate(mol):
+            mol.GetConformer().SetAtomPosition(0, (next_x, position.y, position.z))
+
+        reloaded = persist(move_coordinate)
+        assert reloaded.GetConformer().GetAtomPosition(0).x == next_x
+        assert key(prepared_content(root, record, artifacts)) != baseline
+
+        chiral = next(
+            atom.GetIdx()
+            for atom in base.GetAtoms()
+            if atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+        )
+
+        def remove_chirality(mol):
+            mol.GetAtomWithIdx(chiral).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+
+        reloaded = persist(remove_chirality)
+        assert (
+            reloaded.GetAtomWithIdx(chiral).GetChiralTag()
+            == Chem.ChiralType.CHI_UNSPECIFIED
+        )
+        assert key(prepared_content(root, record, artifacts)) != baseline
+
+        def add_conformer(mol):
+            mol.AddConformer(Chem.Conformer(mol.GetConformer()), assignId=True)
+
+        reloaded = persist(add_conformer)
+        assert reloaded.GetNumConformers() == base.GetNumConformers() + 1
+        assert key(prepared_content(root, record, artifacts)) != baseline
+
+
+def test_previous_molecule_fingerprint_source_cannot_replace_receipt(
+    tmp_path, monkeypatch
+):
+    inputs, kwargs = setup_session(tmp_path, names=("prior",))
+    inputs[0].write_text(inputs[0].read_text().replace(TYROSINE_SMILES, "CCO"))
+    previous_provenance = (
+        "35988970be2c46ac38cdcbdd8c78417217fa1f57a59e711b5942dd0062dd4ac7"
+    )
+    old_source = {
+        **provenance.sources(),
+        "prediction/provenance.py": previous_provenance,
+    }
+    with record_output(tmp_path, "batch") as root:
+        with monkeypatch.context() as prior:
+            prior.setattr(provenance, "sources", lambda: old_source)
+            prior_session = Session(root)
+            assert prior_session.prepare(
+                inputs, process_inputs=process_inputs, kwargs=kwargs
+            ).records
+        protected = [
+            prior_session.receipt("preparation", "prior"),
+            root / "processed/mols/prior.pkl",
+        ]
+        before = [digest(path) for path in protected]
+
+        def forbidden(**_):
+            pytest.fail("Preparation was dispatched despite prior source mismatch")
+
+        current = Session(root)
+        assert not current.prepare(
+            inputs, process_inputs=forbidden, kwargs=kwargs
+        ).records
+        assert any(
+            "prior: incompatible preparation identity" in error
+            for error in current.errors
+        )
+        assert [digest(path) for path in protected] == before
+
+
+def test_boltz1_prepares_aromatic_ligand(tmp_path):
+    inputs, kwargs = setup_session(tmp_path, names=("aromatic",))
+    inputs[0].write_text(inputs[0].read_text().split("properties:")[0])
+    with record_output(tmp_path, "batch") as root:
+        session = Session(root)
+        manifest = session.prepare(
+            inputs, process_inputs=process_inputs, kwargs={**kwargs, "boltz2": False}
+        )
+        assert not session.errors and [record.id for record in manifest.records] == [
+            "aromatic"
+        ]
+        with (root / "processed/mols/aromatic.pkl").open("rb") as stream:
+            (mol,) = pickle.load(stream).values()
+        assert any(bond.GetIsAromatic() for bond in mol.GetBonds())
 
 
 def test_ready_stage_reconciles_interrupted_publication_without_reexecution(tmp_path):

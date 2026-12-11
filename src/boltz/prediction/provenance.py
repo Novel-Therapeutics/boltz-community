@@ -498,7 +498,7 @@ def input_content(path: Path):
 
 
 def typed_artifact(path: Path):
-    """Scientific arrays/chemistry without ZIP timestamps or outer slot IDs."""
+    """Hash decoded array content and exact bytes for other prepared artifacts."""
     import numpy as np
 
     if path.suffix == ".npz":
@@ -519,22 +519,6 @@ def typed_artifact(path: Path):
                 else:
                     result[name]["sha256"] = hashlib.sha256(array.tobytes()).hexdigest()
             return result
-    if path.suffix == ".pkl":
-        import pickle
-        from rdkit import Chem
-
-        with path.open("rb") as stream:
-            molecules = pickle.load(stream)  # noqa: S301 -- native prepared assets
-        return {
-            name: {
-                "molecule": Chem.MolToMolBlock(mol),
-                "conformers": [
-                    conf.GetPositions().tolist() for conf in mol.GetConformers()
-                ],
-                "properties": mol.GetPropsAsDict(includePrivate=True),
-            }
-            for name, mol in sorted(molecules.items())
-        }
     return digest(path)
 
 
