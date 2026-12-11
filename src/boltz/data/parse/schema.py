@@ -1059,6 +1059,7 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
     boltz_2: bool = False,
     *,
     embedding_seed: Optional[int] = None,
+    ordered_template_candidates: bool = False,
 ) -> Target:
     """Parse a Boltz input yaml / json.
 
@@ -1110,6 +1111,8 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
         Path to the directory containing the molecules.
     boltz2: bool
         Whether to parse the input for Boltz2.
+    ordered_template_candidates : bool
+        Enumerate omitted template candidates in input and parsed-file order.
 
     Returns
     -------
@@ -1792,7 +1795,11 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
 
         # Get relevant chains ids
         if chain_ids is None:
-            chain_ids = list(protein_chains)
+            chain_ids = (
+                [name for name in chains if name in protein_chains]
+                if ordered_template_candidates
+                else list(protein_chains)
+            )
 
         for chain_id in chain_ids:
             if chain_id not in protein_chains:
@@ -1825,7 +1832,14 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
             if c["mol_type"] == const.chain_type_ids["PROTEIN"]
         }
         if template_chain_ids is None:
-            template_chain_ids = list(template_proteins)
+            if ordered_template_candidates:
+                template_chain_ids = [
+                    str(chain["name"])
+                    for chain in parsed_template.data.chains
+                    if chain["mol_type"] == const.chain_type_ids["PROTEIN"]
+                ]
+            else:
+                template_chain_ids = list(template_proteins)
 
         for chain_id in template_chain_ids:
             if chain_id not in template_proteins:

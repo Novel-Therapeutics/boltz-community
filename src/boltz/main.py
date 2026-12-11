@@ -801,6 +801,7 @@ def process_input(  # noqa: C901, PLR0912, PLR0915, D103
     skip_bad_inputs: bool = False,
     *,
     embedding_seed: Optional[int] = None,
+    ordered_template_candidates: bool = False,
 ) -> Optional[str]:
     try:
         # Parse data
@@ -814,7 +815,12 @@ def process_input(  # noqa: C901, PLR0912, PLR0915, D103
             from boltz.data.parse.yaml import parse_yaml
 
             target = parse_yaml(
-                path, ccd, mol_dir, boltz2, embedding_seed=embedding_seed
+                path,
+                ccd,
+                mol_dir,
+                boltz2,
+                embedding_seed=embedding_seed,
+                ordered_template_candidates=ordered_template_candidates,
             )
         elif path.is_dir():
             msg = f"Found directory {path} instead of .fasta or .yaml, skipping."
@@ -955,6 +961,7 @@ def process_inputs(
     skip_bad_inputs: bool = False,
     *,
     embedding_seed: Optional[int] = None,
+    ordered_template_candidates: bool = False,
 ) -> Manifest:
     """Process the input data and output directory.
 
@@ -982,6 +989,8 @@ def process_inputs(
         Whether to use Boltz2, by default False.
     preprocessing_threads: int, optional
         The number of threads to use for preprocessing, by default 1.
+    ordered_template_candidates: bool, optional
+        Enumerate omitted YAML template candidates in input and parsed-file order.
 
     Returns
     -------
@@ -1074,6 +1083,7 @@ def process_inputs(
         records_dir=records_dir,
         skip_bad_inputs=skip_bad_inputs,
         embedding_seed=embedding_seed,
+        ordered_template_candidates=ordered_template_candidates,
     )
 
     # Parse input data

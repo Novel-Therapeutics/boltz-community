@@ -209,7 +209,29 @@ The `cyclic` flag indicates whether a polymer chain (not ligands) is cyclic, joi
 
 If a template has no polymer sequence metadata (for example, a PDB without SEQRES), Boltz warns and uses its observed residues as the template sequence. Missing residues are not reconstructed from author residue numbering. Templates with an existing full sequence retain that sequence and its unresolved positions.
 
-If you wish to explicitly define which of the chains in your YAML should be templated using this file, you can use the `chain_id` entry to specify them. If providing a PDB file, chain ids will be incrementally assigned to each subchain in a parent PDB chain resulting in template chain ids of A1, A2, B1, etc for PDB chains A and B. Make sure to look at the structure of the template PDB file to determine the corresponding value of `template_id` to provide. Whether a set of ids is provided or not, Boltz will find the best matching chains from the provided template. If you wish to explicitly define the mapping yourself, you may provide the corresponding `template_id`. 
+Use `chain_id` to select query chains and `template_id` to select chains from
+the template. PDB template chain IDs are assigned to subchains of each parent
+chain, for example A1, A2, B1. When both lists are supplied, Boltz pairs their
+entries in the given order. When either list is omitted, Boltz uses sequence
+alignment scores to find an optimal assignment among the candidates.
+
+With native `record-v1`, Boltz fills omitted query candidates in input chain
+order and omitted template candidates in parsed file chain order. A list you
+supply keeps its order. The existing assignment solver optimizes the ordered
+score matrix. When candidate counts differ, it pairs up to the smaller count.
+A unique optimal assignment has the same chain associations regardless of
+candidate order. When several assignments have the same optimal score, the
+ordered matrix and compatible solver runtime make the choice reproducible.
+An ambiguous assignment can differ from a legacy run. Supply both lists if
+your input calls for a specific scientific association.
+
+In `record-v1`, each declared template entry contributes a separate feature row
+for its mapped chains. Distinct files with the same basename stem keep their
+own rows, and repeating the same file creates another row. Compared with the
+legacy filename-based grouping, this can change a template's relative weight,
+the number of forced restraints, or which chains share visibility in a row.
+To share one row across several chains, put their `chain_id` and `template_id`
+lists in one entry.
 
 For any template you provide, you can also specify a `force` flag which will use a potential to enforce that the backbone does not deviate excessively from the template during the prediction. When using `force` one must specify also the `threshold` field which controls the distance (in Angstroms) that the prediction can deviate from the template. 
 

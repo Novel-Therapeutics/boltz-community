@@ -24,6 +24,8 @@ import uuid
 from boltz.prediction.seeding import EMBEDDING_SEED, POLICY
 from boltz.upstream.output import OutputConflict, RECORD_MARKER
 
+_TEMPLATE_ORDER = "ordered-candidates-v1"
+
 _CORE_SOFTWARE = (
     ("torch", "torch"),
     ("numpy", "numpy"),
@@ -569,12 +571,12 @@ def prepared_content(root: Path, record, artifacts):
 def _preparation_view(path, stage, expected):
     """Unique private template basenames, using the existing native parser."""
     if path.suffix.lower() not in {".yaml", ".yml"}:
-        return path, [], set()
+        return path, []
     import yaml
 
     schema = yaml.safe_load(path.read_text())
     if not schema.get("templates"):
-        return path, [], set()
+        return path, []
 
     def absolute(value, field=None):
         if isinstance(value, dict):
@@ -592,7 +594,7 @@ def _preparation_view(path, stage, expected):
     schema = absolute(schema)
     directory = stage / "input-view"
     directory.mkdir()
-    order, default_chains = [], set()
+    aliases = []
     for index, template in enumerate(schema["templates"]):
         kind = "cif" if "cif" in template else "pdb"
         source = Path(template[kind])
@@ -604,22 +606,15 @@ def _preparation_view(path, stage, expected):
                 "Template changed while constructing its preparation view"
             )
         template[kind] = str(alias)
-        order.append(alias.stem)
-        if template.get("template_id") is None:
-            default_chains.add(alias.stem)
+        aliases.append(alias.stem)
     view = directory / path.name
     view.write_text(yaml.safe_dump(schema, sort_keys=False))
-    return view, order, default_chains
+    return view, aliases
 
 
-def _normalise_template_names(root, record, order, default_chains):
-    """Record-private paths avoid concatenated record/template collisions.
-
-    Only new-policy private preparation stages use this. The parser, arrays,
-    explicit template order/associations and legacy/engine names stay unchanged.
-    """
-    names = order
-    mapping = {name: f"T/{index}" for index, name in enumerate(names)}
+def _normalise_template_names(root, record, aliases):
+    """Keep each parsed template entry in a record-private artifact path."""
+    mapping = {name: f"T/{index}" for index, name in enumerate(aliases)}
     moves = []
     for name, target in mapping.items():
         source = root / "processed/templates" / f"{record.id}_{name}.npz"
@@ -632,41 +627,9 @@ def _normalise_template_names(root, record, order, default_chains):
         target.parent.mkdir(parents=True, exist_ok=True)
         source.rename(target)
     if record.templates is not None:
-        import numpy as np
-
-        chain_order = {}
-        for name in default_chains:
-            with np.load(
-                root / "processed/templates" / f"{record.id}_{mapping[name]}.npz",
-                allow_pickle=True,
-            ) as arrays:
-                chain_order[name] = {
-                    str(chain["name"]): index
-                    for index, chain in enumerate(arrays["chains"])
-                }
-        positions = {name: index for index, name in enumerate(names)}
-        queries = {}
-        for item in record.templates:
-            queries.setdefault(item.name, {})
-            queries[item.name].setdefault(item.query_chain, len(queries[item.name]))
-        # The native default template-chain traversal starts from a set. Resolve
-        # that implicit order from the actual file; explicit lists retain order.
-        indexed = sorted(
-            enumerate(record.templates),
-            key=lambda item: (
-                positions[item[1].name],
-                queries[item[1].name][item[1].query_chain]
-                if item[1].name in default_chains
-                else 0,
-                chain_order[item[1].name].get(item[1].template_chain, item[0])
-                if item[1].name in default_chains
-                else item[0],
-                item[0],
-            ),
-        )
         record = replace(
             record,
-            templates=[replace(t, name=mapping[t.name]) for _, t in indexed],
+            templates=[replace(t, name=mapping[t.name]) for t in record.templates],
         )
     record.dump(root / "processed/records" / f"{record.id}.json")
     return record
@@ -774,11 +737,14 @@ def _prepare_stage(job):
         raise OutputConflict(
             "Preparation worker source differs from its validated request"
         )
-    view, order, default_chains = _preparation_view(path, stage, request["input"])
+    if request["template_order"] != _TEMPLATE_ORDER:
+        raise OutputConflict("Preparation worker template order differs from its request")
+    view, aliases = _preparation_view(path, stage, request["input"])
     process_inputs(
         data=[view],
         out_dir=stage / "artifacts",
         embedding_seed=EMBEDDING_SEED,
+        ordered_template_candidates=True,
         **kwargs,
     )
     record_path = stage / "artifacts" / "processed" / "records" / (path.stem + ".json")
@@ -787,7 +753,7 @@ def _prepare_stage(job):
     if key(input_content(path)) != key(request["input"]):
         raise OutputConflict("Input or associated asset changed during preparation")
     record = _normalise_template_names(
-        stage / "artifacts", Record.load(record_path), order, default_chains
+        stage / "artifacts", Record.load(record_path), aliases
     )
     record = _normalise_msas(stage / "artifacts", record)
     (stage / "artifacts" / "processed" / "manifest.json").unlink()
@@ -1041,6 +1007,7 @@ class Session:
                 "phase": "preparation",
                 "policy": POLICY,
                 "embedding_seed": EMBEDDING_SEED,
+                "template_order": _TEMPLATE_ORDER,
                 "input": content,
                 "settings": settings,
                 "sources": self.source,
@@ -1124,6 +1091,7 @@ class Session:
                     "assets": receipt["request"]["assets"],
                     "policy": POLICY,
                     "embedding_seed": EMBEDDING_SEED,
+                    "template_order": receipt["request"]["template_order"],
                 }
             )
             records.append(record)
