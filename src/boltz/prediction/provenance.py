@@ -502,8 +502,7 @@ def typed_artifact(path: Path):
     import numpy as np
 
     if path.suffix == ".npz":
-        # Native constraint archives contain scalar None/object fields. These
-        # are our own prepared assets, just like the molecule pickle above.
+        # Native constraint archives contain object fields from our own prepared assets.
         with np.load(path, allow_pickle=True) as arrays:
             result = {}
             for name in sorted(arrays.files):

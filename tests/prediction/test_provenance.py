@@ -178,6 +178,7 @@ def test_persisted_molecule_dependencies_change_prepared_identity(tmp_path):
         base = persist(unchanged)
         baseline = key(prepared_content(root, record, artifacts))
         ref_pos = features()
+        assert torch.equal(ref_pos, features())
         first, second, *_ = (a.GetIdx() for a in base.GetAtoms() if a.GetIsAromatic())
         name_first, name_second = (
             base.GetAtomWithIdx(i).GetProp("name") for i in (first, second)
