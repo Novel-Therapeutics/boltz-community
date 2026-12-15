@@ -879,11 +879,12 @@ def _compatible_execution(value, request):
         actual = value["audit"].get("execution", {})
         loaded = actual.get("cuda_providers", {})
         precision = strict_precision(request["settings"]["precision"])
+        loaded_families = {name.rpartition(".so.")[0] for name in loaded}
         if (
             actual.get("precision") != precision
             or actual.get("numerics_before") != expected_numerics
             or actual.get("numerics_after") != expected_numerics
-            or (providers and not {"libcublas", "libcusolver"} <= loaded.keys())
+            or (providers and not {"libcublas", "libcusolver"} <= loaded_families)
             or any(providers.get(name) != digest for name, digest in loaded.items())
         ):
             raise OutputConflict(

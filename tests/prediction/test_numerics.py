@@ -134,8 +134,8 @@ def test_mapped_cuda_provider_proof_binds_content_and_inode(tmp_path, monkeypatc
         )
 
     monkeypatch.setattr(Path, "read_text", read)
-    expected = {"libcublas": {str(library.resolve()): digest}}
-    assert numerics.loaded_cuda_libraries(expected) == {"libcublas": digest}
+    expected = {"libcublas.so.13": {str(library.resolve()): digest}}
+    assert numerics.loaded_cuda_libraries(expected) == {"libcublas.so.13": digest}
     replacement = tmp_path / "replacement"
     replacement.write_bytes(library.read_bytes())
     replacement.replace(library)
@@ -255,7 +255,7 @@ def test_strict_receipt_rejects_incompatible_execution_proofs():
     )
 
     controls = {"policy": "strict-v1", "deterministic": True}
-    providers = {"libcublas": "blas", "libcusolver": "solver"}
+    providers = {"libcublas.so.13": "blas", "libcusolver.so.12": "solver"}
     request = {"runtime": {"numerics": controls}, "settings": {"precision": 32}}
     proof = {
         "precision": "32-true",
@@ -279,8 +279,9 @@ def test_strict_receipt_rejects_incompatible_execution_proofs():
         {"numerics_before": {**controls, "warn_only": True}},
         {"numerics_after": {**controls, "deterministic": False}},
         {"precision": "bf16-mixed"},
-        {"cuda_providers": {"libcublas": "blas"}},
-        {"cuda_providers": {**providers, "libcusolver": "wrong"}},
+        {"cuda_providers": {"libcublas.so.13": "blas"}},
+        {"cuda_providers": {**providers, "libcusolver.so.12": "wrong"}},
+        {"cuda_providers": {**providers, "libcublas.so.12": "unknown"}},
     ):
         with pytest.raises(OutputConflict, match="execution proof differs"):
             check({**cuda_proof, **bad})
@@ -334,7 +335,9 @@ def test_cuda_provider_roots_and_alias_deduplication(tmp_path, monkeypatch, layo
         file.with_name(f"{name}.so.13").symlink_to(file.name)
         path_by_name[name] = file
     assert numerics.cuda_libraries() == {
-        name: {str(path.resolve()): hashlib.sha256(name.encode()).hexdigest()}
+        f"{name}.so.13": {
+            str(path.resolve()): hashlib.sha256(name.encode()).hexdigest()
+        }
         for name, path in path_by_name.items()
     }
     duplicate = torch_home / "lib" / "libcublas.so.13.2"
@@ -352,12 +355,202 @@ def test_cuda_provider_roots_and_alias_deduplication(tmp_path, monkeypatch, layo
         numerics.cuda_libraries()
 
 
-def _fixture_maps(contents, path):
+@pytest.fixture
+def mixed_cuda_providers(tmp_path, monkeypatch):
+    torch_home = tmp_path / "site-packages" / "torch"
+    torch_home.mkdir(parents=True)
+    monkeypatch.setattr(torch, "__file__", str(torch_home / "__init__.py"))
+    monkeypatch.setattr(numerics.sys, "prefix", str(tmp_path))
+    (tmp_path / "conda-meta").mkdir()
+    nvidia = torch_home.parent / "nvidia"
+    files = {}
+    for root, filename, name in (
+        (nvidia / "cu13/lib", "libcublas.so.13.1", "libcublas.so.13"),
+        (nvidia / "cu13/lib", "libcublasLt.so.13", "libcublasLt.so.13"),
+        (nvidia / "cu13/lib", "libcusolver.so.12", "libcusolver.so.12"),
+        (nvidia / "cublas/lib", "libcublas.so.12.9", "libcublas.so.12"),
+        (nvidia / "cublas/lib", "libcublasLt.so.12", "libcublasLt.so.12"),
+        (
+            nvidia / "cuda_nvrtc/lib",
+            "libnvrtc-builtins.so.13.0",
+            "libnvrtc-builtins.so.13",
+        ),
+        (tmp_path / "lib", "libcudnn.so.9", "libcudnn.so.9"),
+        (torch_home / "lib", "libcudart.so.13", "libcudart.so.13"),
+    ):
+        root.mkdir(parents=True, exist_ok=True)
+        path = root.resolve() / filename
+        path.write_bytes(filename.encode())
+        files[name] = path
+    blas = files["libcublas.so.13"]
+    blas.with_name("libcublas.so").symlink_to(blas.name)
+    blas.with_name("libcublas.so.13").symlink_to(blas.name)
+    blas.with_name("libcublas.so.99").symlink_to(blas.name)
+    return files
+
+
+def _procfs_line(path):
+    info = path.stat()
+    return f"00000000-00000000 r-xp 00000000 {os.major(info.st_dev):x}:{os.minor(info.st_dev):x} {info.st_ino} {path}"
+
+
+def test_mixed_cuda_providers_through_collection_and_reuse(
+    tmp_path, monkeypatch, mixed_cuda_providers
+):
+    from boltz.prediction.provenance import OutputConflict, Session, key, ready
+    from boltz.upstream.output import record_output
+
+    files = mixed_cuda_providers
+    providers = numerics.cuda_libraries()
+    hashes = {
+        name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for name, path in files.items()
+    }
+    assert providers == {
+        name: {str(path): hashes[name]} for name, path in files.items()
+    }
+    # Use a versioned alias even for one maps entry to check keying after resolution.
+    mapped = [
+        path.with_name("libcublas.so.99") if name == "libcublas.so.13" else path
+        for name, path in files.items()
+        if name != "libnvrtc-builtins.so.13"
+    ]
+    original = Path.read_text
+    maps = "\n".join(_procfs_line(path) for path in mapped)
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda path, *args, **kwargs: (
+            maps if str(path) == "/proc/self/maps" else original(path, *args, **kwargs)
+        ),
+    )
+    actual = numerics.loaded_cuda_libraries(providers)
+    assert actual == {
+        name: digest
+        for name, digest in hashes.items()
+        if name != "libnvrtc-builtins.so.13"
+    }
+    controls = {"policy": "strict-v1", "deterministic": True}
+    request = {
+        "phase": "structure",
+        "runtime": {"backend": "cuda", "numerics": {**controls, "providers": hashes}},
+        "settings": {"precision": 32},
+    }
+    execution = {
+        "precision": "32-true",
+        "numerics_before": controls,
+        "numerics_after": controls,
+        "cuda_providers": actual,
+    }
+    with record_output(tmp_path, "batch") as root:
+        session = Session(root)
+        stage_root = session.stage("structure")
+        slots = ("valid", "mismatch")
+        for slot in slots:
+            stage = stage_root / slot
+            raw = stage / f"artifacts/predictions/{slot}/raw.npz"
+            raw.parent.mkdir(parents=True)
+            raw.write_bytes(b"controlled output")
+            proof = execution
+            if slot == "mismatch":
+                proof = {
+                    **execution,
+                    "cuda_providers": {
+                        **actual,
+                        "libcublas.so.12": actual["libcublas.so.13"],
+                    },
+                }
+            ready(
+                stage,
+                request,
+                audit={"slot": slot, "reporting": {}, "execution": proof},
+            )
+        session.collect(
+            {
+                "stage_root": str(stage_root),
+                "phase": "structure",
+                "requests": dict.fromkeys(slots, request),
+                "labels": {slot: slot for slot in slots},
+            }
+        )
+        assert (
+            len(session.errors) == 1
+            and "mismatch: strict-v1 execution proof differs" in session.errors[0]
+        )
+        assert (root / "predictions/valid/raw.npz").read_bytes() == b"controlled output"
+        assert not (root / "predictions/mismatch").exists()
+        assert not session.receipt("structure", "mismatch").exists()
+        assert (
+            stage_root / "mismatch/artifacts/predictions/mismatch/raw.npz"
+        ).is_file()
+        reopened = Session(root)
+        assert reopened.reuse("structure", "valid", request)
+        with pytest.raises(OutputConflict, match="execution proof differs"):
+            reopened.reuse("structure", "mismatch", request)
+
+        files["libcublas.so.12"].write_bytes(b"updated CUDA 12 provider")
+        changed_hashes = {
+            name: next(iter(entry.values()))
+            for name, entry in numerics.cuda_libraries().items()
+        }
+        assert changed_hashes != hashes
+        assert {name for name in hashes if changed_hashes[name] != hashes[name]} == {
+            "libcublas.so.12"
+        }
+        new_request = {
+            **request,
+            "runtime": {
+                "backend": "cuda",
+                "numerics": {**controls, "providers": changed_hashes},
+            },
+        }
+        assert key(request) != key(new_request)
+        with pytest.raises(OutputConflict, match="incompatible structure identity"):
+            reopened.reuse("structure", "valid", new_request)
+
+
+def test_cuda_provider_refuses_unversioned_real_file(tmp_path, mixed_cuda_providers):
+    # A versioned entry pointing at a real unversioned file cannot supply an ABI.
+    path = mixed_cuda_providers["libcudnn.so.9"]
+    target = path.with_name("libcudnn.so")
+    path.rename(target)
+    path.symlink_to(target.name)
+    with pytest.raises(
+        RuntimeError, match="could not identify a versioned CUDA provider"
+    ):
+        numerics.cuda_libraries()
+
+
+def test_mapped_cuda_provider_refuses_conflicting_digests(tmp_path, monkeypatch):
+    files = [tmp_path / f"libcublas.so.13.{minor}" for minor in (1, 2)]
+    for path in files:
+        path.write_bytes(path.name.encode())
+    original = Path.read_text
+    maps = "\n".join(_procfs_line(path) for path in files)
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda path, *args, **kwargs: (
+            maps if str(path) == "/proc/self/maps" else original(path, *args, **kwargs)
+        ),
+    )
+    providers = {
+        "libcublas.so.13": {
+            str(path.resolve()): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in files
+        }
+    }
+    with pytest.raises(RuntimeError, match="conflicting mapped CUDA provider digests"):
+        numerics.loaded_cuda_libraries(providers)
+
+
+def _fixture_maps(contents, *paths):
     """Keep the kernel's address and identity fields for this test's file."""
+    wanted = {str(path) for path in paths}
     return "\n".join(
         line
         for line in contents.splitlines()
-        if len(fields := line.split(maxsplit=5)) == 6 and fields[5] == str(path)
+        if len(fields := line.split(maxsplit=5)) == 6 and fields[5] in wanted
     )
 
 
@@ -370,18 +563,19 @@ def test_linux_mapping_fixture_filters_unrelated_providers_by_exact_path(tmp_pat
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires real Linux procfs")
-def test_real_linux_mapped_provider_view(tmp_path, monkeypatch):
+def test_real_linux_mapped_provider_view(monkeypatch, mixed_cuda_providers):
     import mmap
+    from contextlib import ExitStack
 
-    library = tmp_path.resolve() / "libcublas.so.13"
-    library.write_bytes(b"synthetic bytes, never loaded or executed")
-    digest = hashlib.sha256(library.read_bytes()).hexdigest()
+    providers = numerics.cuda_libraries()
+    files = mixed_cuda_providers
+    library = files["libcublas.so.13"]
     original_read = Path.read_text
 
     def read(path, *args, **kwargs):
         contents = original_read(path, *args, **kwargs)
         return (
-            _fixture_maps(contents, library)
+            _fixture_maps(contents, *files.values())
             if str(path) == "/proc/self/maps"
             else contents
         )
@@ -389,10 +583,10 @@ def test_real_linux_mapped_provider_view(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "read_text", read)
     version = numerics._file_version(library.stat())
     assert numerics._mapping_identity(library, version) is not None
-    with (
-        library.open("rb") as stream,
-        mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ),
-    ):
+    with ExitStack() as stack:
+        for path in files.values():
+            stream = stack.enter_context(path.open("rb"))
+            stack.enter_context(mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ))
         file_identity = numerics._file_identity
         # Force the layered-filesystem branch, but both mappings and procfs
         # identities are real, and the path/fd stat views still agree.
@@ -401,9 +595,10 @@ def test_real_linux_mapped_provider_view(tmp_path, monkeypatch):
             "_file_identity",
             lambda value: ((999, 0), file_identity(value)[1] + 1),
         )
-        assert numerics.loaded_cuda_libraries(
-            {"libcublas": {str(library.resolve()): digest}}
-        ) == {"libcublas": digest}
+        assert numerics.loaded_cuda_libraries(providers) == {
+            name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for name, path in files.items()
+        }
 
 
 def test_provider_mapping_namespace_comparison_retains_digest_and_deleted_checks(
@@ -434,15 +629,17 @@ def test_provider_mapping_namespace_comparison_retains_digest_and_deleted_checks
         return result
 
     monkeypatch.setattr(numerics, "_mapping_identity", mapped_view)
-    accepted = {"libcublas": {str(library.resolve()): digest}}
-    assert numerics.loaded_cuda_libraries(accepted) == {"libcublas": digest}
+    accepted = {"libcublas.so.13": {str(library.resolve()): digest}}
+    assert numerics.loaded_cuda_libraries(accepted) == {"libcublas.so.13": digest}
     assert visited == [library.resolve()]
     result = ((0xFE, 0xAF), 889)
     with pytest.raises(RuntimeError, match="changed since it was mapped"):
         numerics.loaded_cuda_libraries(accepted)
     result = ((0xFE, 0xAF), 888)
     with pytest.raises(RuntimeError, match="CUDA provider changed:"):
-        numerics.loaded_cuda_libraries({"libcublas": {str(library.resolve()): "wrong"}})
+        numerics.loaded_cuda_libraries(
+            {"libcublas.so.13": {str(library.resolve()): "wrong"}}
+        )
     fixture_map = fixture_map.rstrip() + " (deleted)\n"
     with pytest.raises(RuntimeError, match="unverified CUDA provider"):
         numerics.loaded_cuda_libraries(accepted)

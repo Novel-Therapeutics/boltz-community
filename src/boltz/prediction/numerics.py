@@ -309,6 +309,18 @@ def check_model(module):
         )
 
 
+def _cuda_provider_identity(path):
+    """Identify a provider by family and first version component of its real file."""
+    match = _CUDA_LIB.fullmatch(path.name)
+    abi = path.name.partition(".so.")[2].partition(".")[0]
+    if match and re.fullmatch(r"[0-9]+", abi):
+        family = match[1]
+        return family, f"{family}.so.{abi}"
+    raise RuntimeError(
+        f"strict-v1 could not identify a versioned CUDA provider: {path}"
+    )
+
+
 def cuda_libraries():
     """Resolve numerical providers from known Torch, NVIDIA-wheel or Conda layouts."""
     import torch
@@ -335,13 +347,16 @@ def cuda_libraries():
     if (Path(sys.prefix) / "conda-meta").is_dir():
         roots.append(Path(sys.prefix) / "lib")
     paths = {}
+    families = set()
     for root in roots:
         for path in root.glob("lib*.so*"):
-            match = _CUDA_LIB.fullmatch(path.name)
-            if match and path.is_file():
-                paths.setdefault(match[1], set()).add(path.resolve(strict=True))
+            if _CUDA_LIB.fullmatch(path.name) and path.is_file():
+                resolved = path.resolve(strict=True)
+                family, name = _cuda_provider_identity(resolved)
+                families.add(family)
+                paths.setdefault(name, set()).add(resolved)
     required = {"libcublas", "libcublasLt", "libcusolver", "libcudnn", "libcudart"}
-    if not required <= paths.keys() or any(len(files) != 1 for files in paths.values()):
+    if not required <= families or any(len(files) != 1 for files in paths.values()):
         raise RuntimeError(
             "strict-v1 could not resolve a unique supported CUDA numerical provider set"
         )
@@ -411,13 +426,14 @@ def loaded_cuda_libraries(providers):
         if len(parts) != 6 or not parts[5].startswith("/"):
             continue
         path = Path(parts[5].removesuffix(" (deleted)"))
-        match = _CUDA_LIB.fullmatch(path.name)
-        if match is None:
+        if not _CUDA_LIB.fullmatch(path.name):
             continue
-        name = match[1]
-        known = providers.get(name, {})
+        if parts[5].endswith(" (deleted)"):
+            raise RuntimeError(f"strict-v1 found an unverified CUDA provider: {path}")
         resolved = path.resolve()
-        if str(resolved) not in known or parts[5].endswith(" (deleted)"):
+        _, name = _cuda_provider_identity(resolved)
+        known = providers.get(name, {})
+        if str(resolved) not in known:
             raise RuntimeError(f"strict-v1 found an unverified CUDA provider: {path}")
         mapped = _maps_identity(parts)
         proof = resolved, mapped
@@ -431,6 +447,10 @@ def loaded_cuda_libraries(providers):
         digest = digest_once(resolved)
         if digest != known[str(resolved)] or _file_version(resolved.stat()) != before:
             raise RuntimeError(f"strict-v1 CUDA provider changed: {path}")
+        if name in actual and actual[name] != digest:
+            raise RuntimeError(
+                f"strict-v1 found conflicting mapped CUDA provider digests for {name}"
+            )
         actual[name] = digest
         verified.add(proof)
     return actual

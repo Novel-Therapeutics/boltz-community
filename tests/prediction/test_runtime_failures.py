@@ -339,7 +339,7 @@ def _controlled_strict_probe(connection, backend, threads, devices, numerical_po
             "numerics": {
                 "policy": "strict-v1",
                 "effective": index != 1,
-                "providers": {"libcublas": "wrong" if index == 3 else "fixture"},
+                "providers": {"libcublas.so.13": "wrong" if index == 3 else "fixture"},
             },
         }
 
@@ -368,7 +368,7 @@ def test_strict_spawn_compares_effective_controls_and_cuda_provider_set(
         pytest.fail("strict runtime inspection interrogated CUDA in its parent")
 
     checked = []
-    providers = {"libcublas": {"/approved-fixture/libcublas.so": "fixture"}}
+    providers = {"libcublas.so.13": {"/approved-fixture/libcublas.so.13": "fixture"}}
     monkeypatch.setattr(
         provenance.multiprocessing, "get_context", lambda _: ControlledContext()
     )
@@ -402,6 +402,6 @@ def test_strict_spawn_compares_effective_controls_and_cuda_provider_set(
             facts, devices = provenance.inspect_runtime("gpu", 1, [index], "strict-v1")
             assert facts["selected"] == devices == [index]
             assert facts["probe_pid"] != os.getpid()
-            assert facts["numerics"]["providers"] == {"libcublas": "fixture"}
+            assert facts["numerics"]["providers"] == {"libcublas.so.13": "fixture"}
     assert checked == [providers]
     assert torch.cuda.is_initialized() == initial

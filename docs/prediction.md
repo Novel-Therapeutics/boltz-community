@@ -67,7 +67,8 @@ On Linux, strict mode verifies mapped CUDA numerical libraries against their
 installed content. When a layered filesystem reports different path and mapping
 identities, a private one-page mapping of the approved library lets the kernel
 compare both identities in its mapping view. This requires no extra process
-capabilities. Unverifiable providers are refused.
+capabilities. Unverifiable providers are refused. Strict mode binds each distinct
+CUDA library ABI and refuses multiple real files for the same library family and ABI.
 
 Strict and native prediction receipts have distinct numerical identities. Use a
 fresh result directory for a change of profile. Strict mode can change outputs,
