@@ -173,7 +173,39 @@ def record_prediction(function):
 
     @wraps(function)
     def wrapped(self, batch, *args, **kwargs):
-        config = (self.predict_args or {}).get("record_seed")
+        settings = self.predict_args or {}
+        config = settings.get("record_seed")
+        strict = settings.get("numerical_policy") == "strict-v1"
+        if strict:
+            from boltz.prediction.numerics import (
+                controls,
+                cuda_libraries,
+                finite_result,
+                loaded_cuda_libraries,
+            )
+
+            import torch
+
+            kind = self.device.type
+            before_numerics = controls(kind)
+            expected = getattr(self, "_strict_numerics", None)
+            if expected is None or config is None:
+                raise RuntimeError(
+                    "strict-v1 requires an attested native CLI model and record-v1"
+                )
+            expected_controls = {k: v for k, v in expected.items() if k != "providers"}
+            if before_numerics != expected_controls:
+                raise RuntimeError(
+                    "strict-v1 numerical controls differ before prediction"
+                )
+            precision = self._strict_precision
+            mixed = precision == "bf16-mixed"
+            if torch.is_autocast_enabled(kind) != mixed or (
+                mixed and torch.get_autocast_dtype(kind) != torch.bfloat16
+            ):
+                raise RuntimeError(
+                    "strict-v1 model autocast differs from the validated precision"
+                )
         if config is None:
             if BATCH_KEY in batch:
                 raise ValueError(
@@ -192,6 +224,23 @@ def record_prediction(function):
             result = function(self, batch, *args, **kwargs)
             after = kernel_state() if self.device.type == "cuda" else {}
         result[AUDIT_KEY] = {"kernel_before": before, "kernel_after": after}
+        if strict:
+            after_numerics = controls(kind)
+            if after_numerics != before_numerics or before != after:
+                raise RuntimeError("strict-v1 numerical path changed during prediction")
+            loaded = loaded_cuda_libraries(cuda_libraries()) if kind == "cuda" else {}
+            if not result["exception"] and not finite_result(result, config["phase"]):
+                result = {
+                    "exception": True,
+                    "strict_failure": "nonfinite scientific output",
+                    AUDIT_KEY: result[AUDIT_KEY],
+                }
+            result[AUDIT_KEY].update(
+                numerics_before=before_numerics,
+                numerics_after=after_numerics,
+                cuda_providers=loaded,
+                precision=precision,
+            )
         return result
 
     return wrapped

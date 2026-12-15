@@ -287,12 +287,28 @@ def _runtime_controls(kind, model_threads):
     return result
 
 
-def runtime(backend: str, model_threads: int, indices=None) -> dict:
+def runtime(
+    backend: str, model_threads: int, indices=None, numerical_policy="native"
+) -> dict:
     """Actual device facts plus effective numerical controls, without ordinals."""
     import torch
 
     kind = "cuda" if backend == "gpu" else backend
     result = _runtime_controls(kind, model_threads)
+    if numerical_policy == "strict-v1":
+        from boltz.prediction.numerics import (
+            controls,
+            cuda_libraries,
+            loaded_cuda_libraries,
+        )
+
+        result["numerics"] = controls(kind)
+        if kind == "cuda":
+            providers = cuda_libraries()
+            loaded_cuda_libraries(providers)
+            result["numerics"]["providers"] = {
+                name: next(iter(files.values())) for name, files in providers.items()
+            }
     if kind == "cpu":
         result["cpu"] = {
             "machine": __import__("platform").machine(),
@@ -385,7 +401,7 @@ def runtime(backend: str, model_threads: int, indices=None) -> dict:
     return result
 
 
-def _runtime_child(connection, backend, threads, devices):
+def _runtime_child(connection, backend, threads, devices, numerical_policy="native"):
     try:
         import torch
 
@@ -402,7 +418,13 @@ def _runtime_child(connection, backend, threads, devices):
         )
         if kind in {"mps", "xpu"}:
             indices = indices[:1]
-        facts = runtime(backend, threads, indices)
+        if numerical_policy == "strict-v1":
+            from boltz.prediction.numerics import profile
+
+            with profile(kind):
+                facts = runtime(backend, threads, indices, numerical_policy)
+        else:
+            facts = runtime(backend, threads, indices)
         connection.send({"runtime": facts, "count": count})
     except BaseException as error:
         connection.send({"error": f"{type(error).__name__}: {error}"})
@@ -410,14 +432,21 @@ def _runtime_child(connection, backend, threads, devices):
         connection.close()
 
 
-def inspect_runtime(backend, threads, devices):
+def inspect_runtime(backend, threads, devices, numerical_policy="native"):
     if backend == "cpu":
+        if numerical_policy == "strict-v1":
+            return runtime(backend, threads, numerical_policy=numerical_policy), devices
         return runtime(backend, threads), devices
     controls = _runtime_controls("cuda" if backend == "gpu" else backend, threads)
+    if numerical_policy == "strict-v1":
+        from boltz.prediction.numerics import cuda_libraries, loaded_cuda_libraries
+
+        loaded_cuda_libraries(cuda_libraries())
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     process = context.Process(
-        target=_runtime_child, args=(sender, backend, threads, devices)
+        target=_runtime_child,
+        args=(sender, backend, threads, devices, numerical_policy),
     )
     process.start()
     sender.close()
@@ -443,7 +472,19 @@ def inspect_runtime(backend, threads, devices):
         raise OutputConflict(result["error"])
     # Device interrogation is isolated, but desired numerical controls belong
     # to this invocation, not to a fresh interpreter's defaults.
-    result["runtime"].update(controls)
+    if numerical_policy == "strict-v1":
+        from boltz.prediction.numerics import controls as numerical_controls
+
+        observed = dict(result["runtime"]["numerics"])
+        observed.pop("providers")
+        if observed != numerical_controls("cuda") or any(
+            result["runtime"].get(name) != value for name, value in controls.items()
+        ):
+            raise OutputConflict(
+                "strict-v1 runtime probe disagrees with invocation controls"
+            )
+    else:
+        result["runtime"].update(controls)
     return result["runtime"], result["count"] if devices == -1 else devices
 
 
@@ -739,7 +780,9 @@ def _prepare_stage(job):
             "Preparation worker source differs from its validated request"
         )
     if request["template_order"] != _TEMPLATE_ORDER:
-        raise OutputConflict("Preparation worker template order differs from its request")
+        raise OutputConflict(
+            "Preparation worker template order differs from its request"
+        )
     view, aliases = _preparation_view(path, stage, request["input"])
     process_inputs(
         data=[view],
@@ -805,10 +848,32 @@ def _scientific_key(value):
     )
 
 
+def strict_precision(value):
+    """Match the existing native precision aliases to Lightning's runtime name."""
+    return "32-true" if value == 32 else value
+
+
 def _compatible_execution(value, request):
     if value.get("scientific_sha256") != _scientific_key(value):
         raise OutputConflict("Scientific execution receipt changed")
-    expected = request.get("runtime", {}).get("kernel_state")
+    runtime = request.get("runtime", {})
+    if "numerics" in runtime:
+        expected_numerics = dict(runtime["numerics"])
+        providers = expected_numerics.pop("providers", {})
+        actual = value["audit"].get("execution", {})
+        loaded = actual.get("cuda_providers", {})
+        precision = strict_precision(request["settings"]["precision"])
+        if (
+            actual.get("precision") != precision
+            or actual.get("numerics_before") != expected_numerics
+            or actual.get("numerics_after") != expected_numerics
+            or (providers and not {"libcublas", "libcusolver"} <= loaded.keys())
+            or any(providers.get(name) != digest for name, digest in loaded.items())
+        ):
+            raise OutputConflict(
+                "strict-v1 execution proof differs from the validated numerical path"
+            )
+    expected = runtime.get("kernel_state")
     if expected is not None:
         actual = value["audit"].get("execution", {})
         if (
@@ -1233,7 +1298,24 @@ def attest(context, trainer, module):
     expected = context["runtime"]
     kind = module.device.type
     index = module.device.index or 0
-    actual = runtime(kind, context["host_threads"], [index])
+    if "numerics" in expected:
+        from boltz.prediction.numerics import check_model
+
+        if module.predict_args.get("numerical_policy") != "strict-v1":
+            raise OutputConflict(
+                "strict-v1 writer requires the matching model numerical policy"
+            )
+        check_model(module)
+        if {
+            strict_precision(request["settings"]["precision"])
+            for request in context["requests"].values()
+        } != {trainer.precision}:
+            raise OutputConflict(
+                "strict-v1 Trainer precision differs from the validated request"
+            )
+        actual = runtime(kind, context["host_threads"], [index], "strict-v1")
+    else:
+        actual = runtime(kind, context["host_threads"], [index])
     expected_sources = {
         key(request["sources"]) for request in context["requests"].values()
     }
@@ -1250,6 +1332,9 @@ def attest(context, trainer, module):
         raise OutputConflict(
             "Prediction rank runtime differs from the validated request; no prediction dispatched"
         )
+    if "numerics" in expected:
+        module._strict_numerics = expected["numerics"]
+        module._strict_precision = trainer.precision
 
 
 def staged_writer(function):
@@ -1318,6 +1403,11 @@ def staged_writer(function):
                     "initiating_host_controls": context.get("host_controls"),
                     "rank_host_controls": host_controls(),
                     "execution": execution,
+                    **(
+                        {"failure_reason": prediction["strict_failure"]}
+                        if "strict_failure" in prediction
+                        else {}
+                    ),
                 },
             )
             return result

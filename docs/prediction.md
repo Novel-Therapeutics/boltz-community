@@ -17,11 +17,10 @@ Native Boltz-1 and Boltz-2 support an opt-in policy:
 boltz predict inputs/ --seed 123 --seed_policy record-v1 --batch_size 1
 ```
 
-`record-v1` gives each input its own feature and model RNG scopes. The same
-scientific input receives the same random choices alone or in a folder, under a
-different outer filename, in a different folder order, with zero or multiple
-loader workers, and on subsequent prediction calls. Boltz-2 affinity has a
-separate stream. The policy requires an explicit integer seed in 0..4294967295
+`record-v1` gives each input the same scoped feature and model RNG streams
+alone or in a folder, under a different outer filename, in a different folder
+order, with zero or multiple loader workers, and on subsequent prediction
+calls. Boltz-2 affinity has a separate stream. The policy requires an explicit integer seed in 0..4294967295
 and batch size one. It intentionally changes historical solo outputs. The default
 `legacy` behavior and experimental `boltz2-opt` behavior are preserved.
 
@@ -30,9 +29,10 @@ inference settings, predictor source, numerical runtime, backend and precision.
 CPU regression tests use parsed synthetic inputs and small real random-weight
 models; they establish RNG ownership, not scientific accuracy. This is not a
 promise of bitwise equality across hardware, nondeterministic accelerator
-kernels, runtime versions, sample counts or chunk sizes. No new deterministic
-CUDA setting is enabled. Folder sorting defines traversal order; RNG scopes
-provide independence from that order.
+kernels, runtime versions, sample counts or chunk sizes. Coordinate-dependent
+resampling can choose different particles if numerical inputs differ even
+with identical RNG streams. Folder sorting defines traversal order, and RNG
+scopes provide independence from that order.
 
 Seeds are derived from the version, prediction seed and phase, without filenames,
 record labels, worker IDs or ranks. Same-shaped inputs therefore share phase
@@ -44,6 +44,29 @@ use the initiating thread count, including on distributed ranks, and restore the
 caller count. Set `OMP_NUM_THREADS` before launch when controlling CPU numerics;
 CPU distributed runs can oversubscribe cores. Concurrent prediction scopes in
 one process are unsupported.
+
+### Strict numerical policy
+
+Add `--numerical_policy strict-v1 --no_kernels` to a native `record-v1` run
+on CPU or a single Linux CUDA device. For CUDA, set the workspace in the
+launch environment before the process starts:
+
+```sh
+CUBLAS_WORKSPACE_CONFIG=:4096:8 boltz predict inputs/ --accelerator gpu --devices 1 \
+  --seed 123 --seed_policy record-v1 --batch_size 1 --no_kernels --numerical_policy strict-v1
+```
+
+Strict mode enables Torch deterministic algorithms with errors for unsupported
+operations, fills uninitialized memory, and uses deterministic cuDNN without
+benchmarking. It retains native model precision and applies to structure and
+Boltz-2 affinity, including guidance. Use the native CLI with flash attention,
+optional denoiser caching and compiled kernels disabled. Direct model calls,
+distributed prediction and the optimization engine are outside this profile.
+
+Strict and native prediction receipts have distinct numerical identities. Use a
+fresh result directory for a change of profile. Strict mode can change outputs,
+runtime and memory use at the same seed. CUDA bitwise equality under this profile
+has yet to be qualified on the fixed Linux Blackwell runtime.
 
 ### Receipts and interrupted runs
 
@@ -112,9 +135,14 @@ automatic stage deletion or abandoned-worker reclamation is performed.
 
 The implementation adapts Ryan Ho's per-input reproducibility contribution in
 [PR #57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), retaining
-his original commit and RNG round-trip regression. His reported MPS/CUDA
-folder-versus-solo results concern the original first-batch replay proposal; they
-are not independent accelerator validation of `record-v1`.
+his original commit and RNG round-trip regression. Ho also reported
+`record-v1` invariance checks on MPS and Windows CUDA at commit `62cfab5`.
+On a Windows RTX 3070 Ti, he observed native guided solo-to-solo coordinate
+drift and exact equality after enabling deterministic controls. Our native
+Blackwell guided solo-versus-folder comparison differed in coordinates while
+the observed model inputs, RNG states and reported confidence and affinity
+matched. A native Blackwell solo repeat and strict qualification remain
+pending. [Ho's public test report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#issuecomment-7650708989)
 
 
 ## Input format

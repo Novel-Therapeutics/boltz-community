@@ -23,6 +23,8 @@ except ImportError:
         return fn
 
 
+from boltz.prediction.numerics import prediction_invocation
+
 if TYPE_CHECKING:
     from boltz.data.types import Manifest
 
@@ -1416,6 +1418,14 @@ def _records_with_stereocenters(processed: "BoltzProcessedInput") -> list[str]:
     default=False,
     help="Whether to dump the s and z embeddings into a npz file.",
 )
+@click.option(
+    "--numerical_policy",
+    type=click.Choice(["native", "strict-v1"]),
+    default="native",
+    show_default=True,
+    help="Native numerical recipe. strict-v1 requires record-v1 and --no_kernels.",
+)
+@prediction_invocation
 def predict(  # noqa: C901, PLR0915, PLR0912
     data: str,
     out_dir: str,
@@ -1458,6 +1468,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
     flash_attn: bool,
     write_embeddings: bool,
     seed_policy: str = "legacy",
+    numerical_policy: str = "native",
 ) -> None:
     """Run predictions with Boltz."""
     from boltz.model.layers.denoiser_inference import cache_enabled
@@ -1592,6 +1603,17 @@ def predict(  # noqa: C901, PLR0915, PLR0912
         # Disable kernel tuning by default,
         # but do not modify envvar if already set by caller
         os.environ[key] = os.environ.get(key, "1")
+
+    strict_runtime = None
+    if numerical_policy == "strict-v1":
+        from boltz.prediction.provenance import OutputConflict, inspect_runtime
+
+        try:
+            strict_runtime, devices = inspect_runtime(
+                accelerator, record_seed["model_threads"], devices, numerical_policy
+            )
+        except (OutputConflict, RuntimeError) as error:
+            raise click.ClickException(str(error)) from error
 
     # Set cache path
     cache = Path(cache).expanduser()
@@ -1745,8 +1767,8 @@ def predict(  # noqa: C901, PLR0915, PLR0912
     # Resolve Lightning's all-visible-GPUs shorthand before selecting DDP, so
     # its per-phase record limit also applies to --devices -1. Leave non-CUDA
     # accelerator selection and unavailable-device errors to Lightning.
-    runtime_facts = None
-    if session is not None:
+    runtime_facts = strict_runtime
+    if session is not None and runtime_facts is None:
         from boltz.prediction.provenance import inspect_runtime
 
         try:
@@ -1955,6 +1977,8 @@ def predict(  # noqa: C901, PLR0915, PLR0912
         }
         if record_seed is not None:
             predict_args["record_seed"] = record_seed
+        if strict_runtime is not None:
+            predict_args["numerical_policy"] = numerical_policy
 
         steering_args = BoltzSteeringParams()
         steering_args.fk_steering = use_potentials
@@ -2111,6 +2135,8 @@ def predict(  # noqa: C901, PLR0915, PLR0912
         }
         if affinity_seed is not None:
             predict_affinity_args["record_seed"] = affinity_seed
+        if strict_runtime is not None:
+            predict_affinity_args["numerical_policy"] = numerical_policy
 
         # Load affinity model
         if affinity_checkpoint is None:

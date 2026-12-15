@@ -79,7 +79,8 @@ Community-maintained fork of [Boltz](https://github.com/jwohlwend/boltz) with bu
 - Fixed mmCIF output of `cyclic: true` polymers missing the ring-closing bond ([#710](https://github.com/jwohlwend/boltz/issues/710), thanks to [@TSC2412](https://github.com/TSC2412))
 
 **Improvements:**
-- Native `boltz predict` supports opt-in per-input reproducibility across folder order and loader workers with `--seed_policy record-v1`, an explicit `--seed`, and `--batch_size 1`. Native prediction defaults to `legacy`, and experimental `boltz2-opt` retains its existing seed behavior. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [prediction guide](docs/prediction.md#reproducible-individual-inputs))
+- Native `boltz predict` supports opt-in per-input RNG isolation across folder order and loader workers with `--seed_policy record-v1`, an explicit `--seed`, and `--batch_size 1`. Native prediction defaults to `legacy`, and experimental `boltz2-opt` retains its existing seed behavior. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [prediction guide](docs/prediction.md#reproducible-individual-inputs))
+- Native predictions can opt into the strict numerical recipe with `--numerical_policy strict-v1` on CPU or single-device Linux CUDA. The CUDA recipe awaits fixed-runtime qualification. ([prediction guide](docs/prediction.md#strict-numerical-policy))
 - Fixed training mmCIF records and added `--msa-dir` to link existing processed protein MSAs ([#38](https://github.com/Novel-Therapeutics/boltz-community/pull/38))
 - `boltz predict` now exits nonzero if any prediction fails and preserves successful outputs ([#39](https://github.com/Novel-Therapeutics/boltz-community/pull/39))
 - Added `chain_ids` to confidence JSON to map score indices to original input chain labels ([#41](https://github.com/Novel-Therapeutics/boltz-community/pull/41))
@@ -120,7 +121,7 @@ boltz-community builds on [Boltz](https://github.com/jwohlwend/boltz) by Jeremy 
 
 Thanks to everyone whose code, upstream PRs or reports are in this fork:
 
-- [Ryan Ho (@ryanhohoho)](https://github.com/ryanhohoho) contributed the original per-input RNG proposal and RNG-state capture and restore regression that record-v1 adapts. He reported MPS and CUDA folder-versus-solo results for his original proposal. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57))
+- [Ryan Ho (@ryanhohoho)](https://github.com/ryanhohoho) contributed the original per-input RNG proposal and RNG-state capture and restore regression that record-v1 adapts. He reported MPS and Windows CUDA invariance checks for `record-v1` and investigated guided numerical drift and deterministic controls on a Windows RTX 3070 Ti. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [author's report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#issuecomment-7650708989))
 - [@strawberryHunter](https://github.com/strawberryHunter): MSA deletion-feature correction
 - [@Kulraj69](https://github.com/Kulraj69): CSV MSA sequence parsing
 - [@shnksi](https://github.com/shnksi): mmCIF/PDB interface computation fix

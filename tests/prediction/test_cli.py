@@ -90,8 +90,11 @@ def native_run(tmp_path, monkeypatch, request):
     else:
         arguments += ["--out_dir", str(tmp_path)]
 
-    def run(extra=()):
-        return CliRunner().invoke(cli, [*arguments, *extra])
+    def run(extra=(), target=None):
+        current = list(arguments)
+        if target is not None:
+            current[1] = str(target)
+        return CliRunner().invoke(cli, [*current, *extra])
 
     yield run, failures, loads, calls, tmp_path / f"boltz_results_{target.stem}"
     torch.set_num_threads(previous)
@@ -231,3 +234,277 @@ def test_boltz1_cli_records_both_slots_and_resumes_without_model(native_run):
     assert {
         path.name: path.read_bytes() for path in receipts.glob("*.json")
     } == original
+
+
+STRICT_ARGS = ("--numerical_policy", "strict-v1")
+
+
+@pytest.fixture
+def deterministic_off():
+    import warnings
+
+    from boltz.prediction.numerics import _owned_controls
+
+    enabled, warn_only, fill, cudnn_det, benchmark = _owned_controls()
+    grad_enabled = torch.is_grad_enabled()
+    try:
+        torch.use_deterministic_algorithms(False, warn_only=False)
+        torch.utils.deterministic.fill_uninitialized_memory = False
+        torch.backends.cudnn.deterministic = False
+        torch.backends.cudnn.benchmark = True
+        with warnings.catch_warnings():
+            expected = tuple(warnings.filters)
+            yield
+            assert _owned_controls() == (False, False, False, False, True)
+            assert tuple(warnings.filters) == expected
+    finally:
+        torch.set_grad_enabled(grad_enabled)
+        torch.use_deterministic_algorithms(enabled, warn_only=warn_only)
+        torch.utils.deterministic.fill_uninitialized_memory = fill
+        torch.backends.cudnn.deterministic = cudnn_det
+        torch.backends.cudnn.benchmark = benchmark
+
+
+def guided_capture(monkeypatch, intervention=None):
+    from collections import defaultdict
+
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from importlib import import_module
+
+    fixtures = import_module(__name__)
+    from boltz.main import BoltzSteeringParams
+
+    calls = defaultdict(Counter)
+    input_features = {}
+    original_model = fixtures.small_model
+
+    def create(boltz2, policy, *, affinity=False):
+        from dataclasses import asdict
+
+        from boltz.prediction.numerics import _owned_controls
+
+        model = original_model(boltz2, policy, affinity=affinity)
+        phase = policy["phase"]
+        original = model.forward
+        settings = BoltzSteeringParams()
+        settings.fk_steering = True
+        settings.physical_guidance_update = True
+        settings.contact_guidance_update = not affinity
+        settings.num_gd_steps = 1
+        model.steering_args = asdict(settings)
+        model.structure_module.gamma_min = 0.0
+        model.structure_module.alignment_reverse_diff = True
+
+        class Inventory(TorchDispatchMode):
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                name = str(func)
+                if "scatter_reduce" in name:
+                    name += ":" + args[4]
+                calls[phase][name] += 1
+                return func(*args, **(kwargs or {}))
+
+        def forward(feats, *args, **kwargs):
+            if _owned_controls()[:3] == (True, False, True):
+                assert torch.empty(1).isnan().all()
+            slot = feats["record"][0].id
+            input_features[(phase, slot)] = {
+                name: tensor.detach().clone()
+                for name, tensor in feats.items()
+                if isinstance(tensor, torch.Tensor)
+            }
+            if intervention is not None:
+                intervention(phase, slot)
+            with Inventory():
+                outputs = original(feats, *args, **kwargs)
+            if intervention is not None:
+                intervention(phase, slot, outputs)
+            return outputs
+
+        monkeypatch.setattr(model, "forward", forward)
+        return model
+
+    monkeypatch.setattr(fixtures, "small_model", create)
+    return calls, input_features
+
+
+@pytest.mark.parametrize("native_run", [("boltz2", 1, False)], indirect=True)
+def test_strict_guided_cli_proofs_and_completed_reentry(
+    native_run, deterministic_off, monkeypatch, capsys
+):
+    import json
+
+    run, _, loads, calls, root = native_run
+    ops, _ = guided_capture(monkeypatch)
+    result = run((*STRICT_ARGS, "--use_potentials"))
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert loads == ["structure", "affinity"]
+    assert calls == [("structure", "case0"), ("affinity", "case0")]
+    for phase in ("structure", "affinity"):
+        receipt = json.loads(
+            next(
+                (root / ".boltz-record-v1/receipts" / phase).glob("*.json")
+            ).read_text()
+        )
+        declared = receipt["request"]["runtime"]["numerics"]
+        proof = receipt["audit"]["execution"]
+        assert declared == proof["numerics_before"] == proof["numerics_after"]
+        assert declared["deterministic"] and declared["fill_uninitialized_memory"]
+        assert declared["cudnn_deterministic"]
+        assert not declared["warn_only"] and not declared["cudnn_benchmark"]
+        assert proof["precision"] == "32-true"
+        assert ops[phase]["aten.multinomial.default"] >= 2
+        assert any("scatter_reduce" in op and op.endswith(":sum") for op in ops[phase])
+        assert any("linalg_svd" in op for op in ops[phase])
+    with capsys.disabled():
+        print(
+            "Strict CPU operation inventory:",
+            json.dumps(ops, sort_keys=True),
+        )
+    receipts = root / ".boltz-record-v1/receipts"
+    original = {p: p.read_bytes() for p in receipts.rglob("*.json")}
+    calls.clear()
+    loads.clear()
+    result = run((*STRICT_ARGS, "--use_potentials"))
+    assert result.exit_code == 0, result.output
+    assert calls == [] and loads == []
+    import warnings
+
+    with warnings.catch_warnings():
+        result = run(("--use_potentials",))
+    assert result.exit_code == 1
+    assert "incompatible structure identity" in result.output
+    assert calls == [] and loads == []
+    assert {p: p.read_bytes() for p in receipts.rglob("*.json")} == original
+
+
+@pytest.mark.parametrize("native_run", [("boltz2", 1, False)], indirect=True)
+@pytest.mark.parametrize("violation", ["operation", "warning", "drift", "nonfinite"])
+def test_strict_model_failure_refuses_success(
+    native_run, deterministic_off, monkeypatch, violation
+):
+    import json
+    import warnings
+
+    run, _, loads, calls, root = native_run
+
+    def fault(phase, slot, outputs=None):
+        if outputs is None and violation == "operation":
+            torch.zeros(3).put_(torch.tensor([0, 0]), torch.ones(2), accumulate=False)
+        if outputs is None and violation == "warning":
+            warnings.warn(
+                "test op does not have a deterministic implementation", UserWarning
+            )
+        if outputs is not None and violation == "drift":
+            torch.use_deterministic_algorithms(True, warn_only=True)
+        if outputs is not None and violation == "nonfinite":
+            outputs["sample_atom_coords"][:, 0, :] = torch.nan
+
+    guided_capture(monkeypatch, fault)
+    result = run((*STRICT_ARGS, "--use_potentials"))
+    assert result.exit_code == 1, result.output
+    assert calls == [("structure", "case0")] and loads == ["structure"]
+    state = root / ".boltz-record-v1"
+    assert not list((state / "receipts/structure").glob("*.json"))
+    assert not list((root / "predictions").glob("*/pre_affinity_*.npz"))
+    if violation == "operation":
+        assert isinstance(result.exception, RuntimeError)
+        assert "put_" in str(result.exception) and "deterministic" in str(
+            result.exception
+        )
+    elif violation == "warning":
+        assert isinstance(result.exception, UserWarning)
+        assert "does not have a deterministic implementation" in str(result.exception)
+    elif violation == "drift":
+        assert "deterministic controls changed" in str(result.exception)
+    else:
+        assert "structure prediction failed" in result.output
+        by_phase = [
+            json.loads(p.read_text()) for p in (state / "stages").rglob("ready.json")
+        ]
+        structure = next(
+            stage for stage in by_phase if stage["request"]["phase"] == "structure"
+        )
+        assert structure["outcome"] == "failed"
+        assert structure["audit"]["failure_reason"] == "nonfinite scientific output"
+
+
+@pytest.mark.parametrize("native_run", [("boltz1", 1, False)], indirect=True)
+def test_strict_boltz1_and_cli_early_refusals(native_run, deterministic_off):
+    run, _, loads, calls, root = native_run
+    for options, reason in (
+        (("--seed_policy", "legacy"), "requires --seed_policy record-v1"),
+        (("--accelerator", "mps"), "requires CPU or one Linux CUDA device"),
+        (("--devices", "2"), "requires CPU or one Linux CUDA device"),
+        (("--flash_attn",), "flash attention off"),
+        (("--batch_size", "2"), "requires an explicit uint32 seed"),
+    ):
+        result = run((*STRICT_ARGS, *options))
+        assert result.exit_code == 2 and reason in result.output
+        assert loads == [] and calls == [] and not root.exists()
+    outcome = run(STRICT_ARGS)
+    assert outcome.exit_code == 0, (outcome.output, outcome.exception)
+    assert loads == ["structure"] and calls == [("structure", "case0")]
+
+
+@pytest.mark.parametrize("native_run", [("boltz2", 2, False)], indirect=True)
+def test_strict_guided_solo_and_worker_cohort(
+    native_run, deterministic_off, monkeypatch, tmp_path
+):
+    import warnings
+
+    from .test_record_integration import (
+        TYROSINE_SMILES,
+        assert_outputs_equal,
+        numerical_outputs,
+    )
+
+    run, _, _, _, root = native_run
+    inputs = root.parent / "inputs"
+    ligand = inputs / "case1.yaml"
+    ligand.write_text(ligand.read_text().replace("CCO", f"'{TYROSINE_SMILES}'"))
+    _, features = guided_capture(monkeypatch)
+    strict_guided = (*STRICT_ARGS, "--use_potentials")
+    result = run(strict_guided, target=ligand)
+    assert result.exit_code == 0, (result.output, result.exception)
+    solo = root.parent / "boltz_results_case1"
+    solo_features = dict(features)
+    features.clear()
+    result = run((*strict_guided, "--num_workers", "2"))
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert_outputs_equal(
+        numerical_outputs(solo / "predictions", "case1"),
+        numerical_outputs(root / "predictions", "case1"),
+    )
+    for phase in ("structure", "affinity"):
+        assert features[phase, "case1"].keys() == solo_features[phase, "case1"].keys()
+        for name, tensor in features[phase, "case1"].items():
+            torch.testing.assert_close(
+                tensor,
+                solo_features[phase, "case1"][name],
+                equal_nan=True,
+                rtol=0,
+                atol=0,
+            )
+
+    features.clear()
+    native = tmp_path / "native"
+    with warnings.catch_warnings():
+        result = run(("--use_potentials", "--out_dir", str(native)), target=ligand)
+    assert result.exit_code == 0, (result.output, result.exception)
+    native_root = native / "boltz_results_case1"
+    for folder, suffix in (
+        ("structures", "npz"),
+        ("constraints", "npz"),
+        ("mols", "pkl"),
+    ):
+        name = Path("processed") / folder / f"case1.{suffix}"
+        assert (solo / name).read_bytes() == (native_root / name).read_bytes()
+    for name, tensor in features["structure", "case1"].items():
+        torch.testing.assert_close(
+            tensor,
+            solo_features["structure", "case1"][name],
+            equal_nan=True,
+            rtol=0,
+            atol=0,
+        )
