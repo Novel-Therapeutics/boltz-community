@@ -90,8 +90,12 @@ def native_run(tmp_path, monkeypatch, request):
     else:
         arguments += ["--out_dir", str(tmp_path)]
 
-    def run(extra=(), target=None):
+    def run(extra=(), target=None, omit=()):
         current = list(arguments)
+        for name, size in (("--seed", 2), ("--no_kernels", 1)):
+            if name in omit:
+                offset = current.index(name)
+                del current[offset : offset + size]
         if target is not None:
             current[1] = str(target)
         return CliRunner().invoke(cli, [*current, *extra])
@@ -508,3 +512,51 @@ def test_strict_guided_solo_and_worker_cohort(
             rtol=0,
             atol=0,
         )
+
+
+@pytest.mark.parametrize("native_run", [("boltz1", 1, False)], indirect=True)
+def test_strict_refuses_unsupported_routes_before_downloads(
+    native_run,
+    deterministic_off,
+    monkeypatch,
+):
+    import sys
+    from types import ModuleType
+
+    run, _, loads, calls, root = native_run
+
+    def forbidden_download(*args, **kwargs):
+        pytest.fail("strict admission failure reached downloads")
+
+    monkeypatch.setattr("boltz.main.download_boltz1", forbidden_download)
+
+    def refused(options, reason, omit=()):
+        outcome = run((*STRICT_ARGS, *options), omit=omit)
+        assert outcome.exit_code == 2 and reason in outcome.output
+        assert not root.exists() and calls == [] and loads == []
+
+    for args, reason in (
+        (("--override",), "and no --override"),
+        (("--accelerator", "xpu"), "requires CPU or one Linux CUDA device"),
+        (
+            ("--accelerator", "gpu", "--devices", "-1"),
+            "requires CPU or one Linux CUDA device",
+        ),
+    ):
+        refused(args, reason)
+    refused((), "requires an explicit uint32 seed", omit=("--seed",))
+    refused(
+        (), "requires --seed_policy record-v1, --no_kernels", omit=("--no_kernels",)
+    )
+    with monkeypatch.context() as env:
+        env.setattr(torch.version, "cuda", None)
+        refused(("--accelerator", "gpu"), "requires a native Linux CUDA runtime")
+    with monkeypatch.context() as env:
+        env.setenv("BOLTZ2_OPT", "fast")
+        refused((), "requires the native CLI without the Boltz-2 engine")
+    with monkeypatch.context() as env:
+        env.setitem(sys.modules, "boltz2_opt.phase", ModuleType("boltz2_opt.phase"))
+        refused((), "requires the native CLI without the Boltz-2 engine")
+    with monkeypatch.context() as env:
+        env.setenv("BOLTZ_DENOISER_CACHE", "on")
+        refused((), "requires the optional denoiser cache to be off")

@@ -63,6 +63,12 @@ Boltz-2 affinity, including guidance. Use the native CLI with flash attention,
 optional denoiser caching and compiled kernels disabled. Direct model calls,
 distributed prediction and the optimization engine are outside this profile.
 
+On Linux, strict mode verifies mapped CUDA numerical libraries against their
+installed content. When a layered filesystem reports different path and mapping
+identities, a private one-page mapping of the approved library lets the kernel
+compare both identities in its mapping view. This requires no extra process
+capabilities. Unverifiable providers are refused.
+
 Strict and native prediction receipts have distinct numerical identities. Use a
 fresh result directory for a change of profile. Strict mode can change outputs,
 runtime and memory use at the same seed. CUDA bitwise equality under this profile

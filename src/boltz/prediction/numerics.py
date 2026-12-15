@@ -106,6 +106,7 @@ def profile(kind):
     if not _GATE.acquire(blocking=False):
         raise ValueError("strict-v1 refuses concurrent or inherited numerical scopes")
     previous = None
+    original_error = None
     try:
         previous = _owned_controls()
         if kind == "cuda":
@@ -123,8 +124,10 @@ def profile(kind):
             torch.backends.cudnn.benchmark = False
             verify_owner(kind)
             yield
+    except BaseException as error:
+        original_error = error
+        raise
     finally:
-        original_error = sys.exception()
         try:
             if previous is not None and _owned_controls() != previous:
                 deterministic, warn_only, fill, cudnn_deterministic, benchmark = (
@@ -348,11 +351,61 @@ def cuda_libraries():
     }
 
 
+def _maps_identity(fields):
+    return tuple(int(part, 16) for part in fields[3].split(":")), int(fields[4])
+
+
+def _file_identity(info):
+    return (os.major(info.st_dev), os.minor(info.st_dev)), info.st_ino
+
+
+def _file_version(info):
+    return _file_identity(info), info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _mapping_identity(path, expected):
+    """Ask procfs for the identity of the approved path in the mapping view."""
+    import ctypes
+    import mmap
+
+    # On layered filesystems stat can use a different device and inode namespace
+    # from procfs. Map one private page without loading or executing any code.
+    # This gives both files the same kernel mapping view without map_files access.
+    if not expected[1]:
+        return None
+    try:
+        with path.open("rb") as stream:
+            if _file_version(os.fstat(stream.fileno())) != expected:
+                return None
+            with mmap.mmap(
+                stream.fileno(),
+                min(expected[1], mmap.PAGESIZE),
+                access=mmap.ACCESS_COPY,
+            ) as mapping:
+                anchor = ctypes.c_char.from_buffer(mapping)
+                try:
+                    address = ctypes.addressof(anchor)
+                finally:
+                    del anchor
+                for line in Path("/proc/self/maps").read_text().splitlines():
+                    fields = line.split(maxsplit=5)
+                    if len(fields) == 6 and int(fields[0].split("-")[0], 16) == address:
+                        if fields[5].endswith(" (deleted)"):
+                            return None
+                        if _file_version(os.fstat(stream.fileno())) == expected:
+                            return _maps_identity(fields)
+                        return None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def loaded_cuda_libraries(providers):
-    """Bind mapped numerical libraries to approved files and their actual inodes."""
+    """Bind mapped numerical libraries to approved files and their content."""
     from boltz.prediction.provenance import digest_once
 
     actual = {}
+    verified = set()
     for line in Path("/proc/self/maps").read_text().splitlines():
         parts = line.split(maxsplit=5)
         if len(parts) != 6 or not parts[5].startswith("/"):
@@ -366,19 +419,20 @@ def loaded_cuda_libraries(providers):
         resolved = path.resolve()
         if str(resolved) not in known or parts[5].endswith(" (deleted)"):
             raise RuntimeError(f"strict-v1 found an unverified CUDA provider: {path}")
-        stat = resolved.stat()
-        mapped_device = tuple(int(part, 16) for part in parts[3].split(":"))
-        if (
-            os.major(stat.st_dev),
-            os.minor(stat.st_dev),
-        ) != mapped_device or stat.st_ino != int(parts[4]):
+        mapped = _maps_identity(parts)
+        proof = resolved, mapped
+        if proof in verified:
+            continue
+        before = _file_version(resolved.stat())
+        if before[0] != mapped and _mapping_identity(resolved, before) != mapped:
             raise RuntimeError(
-                f"strict-v1 CUDA provider changed since it was mapped: {path}"
+                f"strict-v1 CUDA provider changed since it was mapped or its identity cannot be verified: {path}"
             )
-        if name not in actual:
-            actual[name] = digest_once(resolved)
-            if actual[name] != known[str(resolved)]:
-                raise RuntimeError(f"strict-v1 CUDA provider changed: {path}")
+        digest = digest_once(resolved)
+        if digest != known[str(resolved)] or _file_version(resolved.stat()) != before:
+            raise RuntimeError(f"strict-v1 CUDA provider changed: {path}")
+        actual[name] = digest
+        verified.add(proof)
     return actual
 
 

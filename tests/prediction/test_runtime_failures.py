@@ -314,3 +314,94 @@ def test_spawn_probe_resolves_devices_and_preserves_parent_controls_without_cuda
     assert facts["probe_pid"] != os.getpid()
     assert facts["default_dtype"] == "torch.float64"
     assert torch.cuda.is_initialized() == initial
+
+
+def _controlled_strict_probe(connection, backend, threads, devices, numerical_policy):
+    from boltz.prediction import numerics
+
+    def admit_cuda_without_hardware():
+        numerics._cuda_admission = (os.getpid(), numerics._cuda_environment())
+
+    def count():
+        numerics.verify_owner("cuda")
+        return 4
+
+    def runtime(kind, _threads, indices, policy):
+        assert kind == "gpu" and policy == "strict-v1"
+        numerics.verify_owner("cuda")
+        assert torch.empty(1).isnan().all()
+        index = indices[0]
+        return {
+            "backend": "cuda",
+            "probe_pid": os.getpid(),
+            "selected": indices,
+            "probe_control": index != 2,
+            "numerics": {
+                "policy": "strict-v1",
+                "effective": index != 1,
+                "providers": {"libcublas": "wrong" if index == 3 else "fixture"},
+            },
+        }
+
+    numerics._admit_cuda = admit_cuda_without_hardware
+    torch.cuda.device_count = count
+    provenance.runtime = runtime
+    provenance._runtime_child(connection, backend, threads, devices, numerical_policy)
+
+
+@pytest.mark.parametrize("index", [0, 1, 2, 3])
+def test_strict_spawn_compares_effective_controls_and_cuda_provider_set(
+    monkeypatch, index
+):
+    from boltz.prediction import numerics
+
+    context = multiprocessing.get_context("spawn")
+
+    class ControlledContext:
+        Pipe = context.Pipe
+
+        def Process(self, *, target, args):
+            assert target is provenance._runtime_child
+            return context.Process(target=_controlled_strict_probe, args=args)
+
+    def reject_parent_device_read(*args, **kwargs):
+        pytest.fail("strict runtime inspection interrogated CUDA in its parent")
+
+    checked = []
+    providers = {"libcublas": {"/approved-fixture/libcublas.so": "fixture"}}
+    monkeypatch.setattr(
+        provenance.multiprocessing, "get_context", lambda _: ControlledContext()
+    )
+    monkeypatch.setattr(
+        provenance,
+        "_runtime_controls",
+        lambda *_: {"backend": "cuda", "probe_control": True},
+    )
+    monkeypatch.setattr(numerics, "cuda_libraries", lambda: providers)
+    monkeypatch.setattr(numerics, "loaded_cuda_libraries", checked.append)
+    monkeypatch.setattr(torch.cuda, "device_count", reject_parent_device_read)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", reject_parent_device_read)
+
+    def numerical_controls(kind):
+        numerics.verify_owner(kind)
+        return {"policy": "strict-v1", "effective": True}
+
+    def admit_cuda_without_hardware():
+        monkeypatch.setattr(
+            numerics, "_cuda_admission", (os.getpid(), numerics._cuda_environment())
+        )
+
+    monkeypatch.setattr(numerics, "controls", numerical_controls)
+    monkeypatch.setattr(numerics, "_admit_cuda", admit_cuda_without_hardware)
+    initial = torch.cuda.is_initialized()
+    with numerics.profile("cuda"):
+        if index:
+            with pytest.raises(provenance.OutputConflict, match="probe disagrees"):
+                provenance.inspect_runtime("gpu", 1, [index], "strict-v1")
+        else:
+            facts, devices = provenance.inspect_runtime("gpu", 1, [index], "strict-v1")
+            assert facts["selected"] == devices == [index]
+            assert facts["probe_pid"] != os.getpid()
+            assert facts["numerics"]["providers"] == {"libcublas": "fixture"}
+    assert checked == [providers]
+    assert torch.cuda.is_initialized() == initial

@@ -7,6 +7,7 @@ lock-holding coordinator calls ``publish``. No process identity is a cache key.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from functools import lru_cache
 import hashlib
@@ -410,21 +411,28 @@ def _runtime_child(connection, backend, threads, devices, numerical_policy="nati
         if backend == "xpu":
             torch.use_deterministic_algorithms(True, warn_only=True)
         kind = "cuda" if backend == "gpu" else backend
-        count = getattr(torch, kind).device_count() if kind in {"cuda", "xpu"} else 1
-        indices = (
-            devices
-            if isinstance(devices, list)
-            else list(range(count if devices == -1 else devices))
-        )
-        if kind in {"mps", "xpu"}:
-            indices = indices[:1]
-        if numerical_policy == "strict-v1":
+        strict = numerical_policy == "strict-v1"
+        scope = nullcontext()
+        if strict:
             from boltz.prediction.numerics import profile
 
-            with profile(kind):
-                facts = runtime(backend, threads, indices, numerical_policy)
-        else:
-            facts = runtime(backend, threads, indices)
+            scope = profile(kind)
+        with scope:
+            count = (
+                getattr(torch, kind).device_count() if kind in {"cuda", "xpu"} else 1
+            )
+            indices = (
+                devices
+                if isinstance(devices, list)
+                else list(range(count if devices == -1 else devices))
+            )
+            if kind in {"mps", "xpu"}:
+                indices = indices[:1]
+            facts = (
+                runtime(backend, threads, indices, numerical_policy)
+                if strict
+                else runtime(backend, threads, indices)
+            )
         connection.send({"runtime": facts, "count": count})
     except BaseException as error:
         connection.send({"error": f"{type(error).__name__}: {error}"})
@@ -438,16 +446,21 @@ def inspect_runtime(backend, threads, devices, numerical_policy="native"):
             return runtime(backend, threads, numerical_policy=numerical_policy), devices
         return runtime(backend, threads), devices
     controls = _runtime_controls("cuda" if backend == "gpu" else backend, threads)
-    if numerical_policy == "strict-v1":
+    strict = numerical_policy == "strict-v1"
+    if strict:
         from boltz.prediction.numerics import cuda_libraries, loaded_cuda_libraries
 
-        loaded_cuda_libraries(cuda_libraries())
+        providers = cuda_libraries()
+        loaded_cuda_libraries(providers)
+        expected_providers = {
+            name: next(iter(files.values())) for name, files in providers.items()
+        }
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
-    process = context.Process(
-        target=_runtime_child,
-        args=(sender, backend, threads, devices, numerical_policy),
-    )
+    arguments = (sender, backend, threads, devices)
+    if strict:
+        arguments += (numerical_policy,)
+    process = context.Process(target=_runtime_child, args=arguments)
     process.start()
     sender.close()
     try:
@@ -472,13 +485,16 @@ def inspect_runtime(backend, threads, devices, numerical_policy="native"):
         raise OutputConflict(result["error"])
     # Device interrogation is isolated, but desired numerical controls belong
     # to this invocation, not to a fresh interpreter's defaults.
-    if numerical_policy == "strict-v1":
+    if strict:
         from boltz.prediction.numerics import controls as numerical_controls
 
         observed = dict(result["runtime"]["numerics"])
-        observed.pop("providers")
-        if observed != numerical_controls("cuda") or any(
-            result["runtime"].get(name) != value for name, value in controls.items()
+        if (
+            observed.pop("providers", None) != expected_providers
+            or observed != numerical_controls("cuda")
+            or any(
+                result["runtime"].get(name) != value for name, value in controls.items()
+            )
         ):
             raise OutputConflict(
                 "strict-v1 runtime probe disagrees with invocation controls"
