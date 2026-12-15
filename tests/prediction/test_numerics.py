@@ -376,6 +376,7 @@ def mixed_cuda_providers(tmp_path, monkeypatch):
             "libnvrtc-builtins.so.13",
         ),
         (tmp_path / "lib", "libcudnn.so.9", "libcudnn.so.9"),
+        (tmp_path / "lib", "libcudnn_ops.so.9", "libcudnn_ops.so.9"),
         (torch_home / "lib", "libcudart.so.13", "libcudart.so.13"),
     ):
         root.mkdir(parents=True, exist_ok=True)
@@ -509,7 +510,8 @@ def test_mixed_cuda_providers_through_collection_and_reuse(
             reopened.reuse("structure", "valid", new_request)
 
 
-def test_cuda_provider_refuses_unversioned_real_file(tmp_path, mixed_cuda_providers):
+def test_cuda_provider_refuses_unversioned_real_file(monkeypatch, mixed_cuda_providers):
+    providers = numerics.cuda_libraries()
     # A versioned entry pointing at a real unversioned file cannot supply an ABI.
     path = mixed_cuda_providers["libcudnn.so.9"]
     target = path.with_name("libcudnn.so")
@@ -519,6 +521,20 @@ def test_cuda_provider_refuses_unversioned_real_file(tmp_path, mixed_cuda_provid
         RuntimeError, match="could not identify a versioned CUDA provider"
     ):
         numerics.cuda_libraries()
+
+    original = Path.read_text
+    maps = _procfs_line(target)
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda path, *args, **kwargs: (
+            maps if str(path) == "/proc/self/maps" else original(path, *args, **kwargs)
+        ),
+    )
+    with pytest.raises(
+        RuntimeError, match="could not identify a versioned CUDA provider"
+    ):
+        numerics.loaded_cuda_libraries(providers)
 
 
 def test_mapped_cuda_provider_refuses_conflicting_digests(tmp_path, monkeypatch):
