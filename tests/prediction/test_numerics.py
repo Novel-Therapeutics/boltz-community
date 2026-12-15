@@ -94,6 +94,28 @@ def test_cuda_admission_rejects_late_workspace_and_foreign_init(monkeypatch):
                 numerics._admit_cuda()
 
 
+def test_cuda_control_getters_do_not_initialize_cuda(monkeypatch):
+    def fake_admission():
+        monkeypatch.setattr(
+            numerics, "_cuda_admission", (os.getpid(), numerics._cuda_environment())
+        )
+
+    def forbidden_init():
+        pytest.fail("CUDA control getters attempted lazy CUDA initialization")
+
+    monkeypatch.setattr(numerics, "_admit_cuda", fake_admission)
+    monkeypatch.setattr(torch.cuda, "_lazy_init", forbidden_init)
+    initial = torch.cuda.is_initialized()
+    with numerics.profile("cuda"):
+        controls = numerics.controls("cuda")
+        assert controls["policy"] == "strict-v1"
+        assert controls["deterministic"] and not controls["warn_only"]
+        assert controls["fill_uninitialized_memory"]
+        assert controls["blas"] and controls["linalg"]
+        assert set(controls["sdpa"]) == {"flash", "mem_efficient", "math", "cudnn"}
+    assert torch.cuda.is_initialized() == initial
+
+
 def test_mapped_cuda_provider_proof_binds_content_and_inode(tmp_path, monkeypatch):
     library = tmp_path / "libcublas.so.13"
     library.write_bytes(b"known provider fixture")
@@ -191,7 +213,13 @@ def test_strict_rejects_compilation_and_optional_kernel_paths():
         with pytest.raises(RuntimeError, match="requires an eager model"):
             numerics.check_model(model)
         setattr(target, flag, False)
-    model[0] = torch.compile(model[0], backend="eager")
+    eager = model[0]
+    model[0] = torch.compile(eager, backend="eager")
+    with pytest.raises(RuntimeError, match="requires an eager model"):
+        numerics.check_model(model)
+    model[0] = eager
+    numerics.check_model(model)
+    eager.compile(backend="eager")
     with pytest.raises(RuntimeError, match="requires an eager model"):
         numerics.check_model(model)
 
@@ -242,10 +270,13 @@ def test_strict_receipt_rejects_incompatible_execution_proofs():
         _compatible_execution(ready, request)
 
     check(proof)
+    with pytest.raises(OutputConflict, match="execution proof differs"):
+        check({**proof, "cuda_providers": providers})
     request["runtime"]["numerics"] = {**controls, "providers": providers}
     cuda_proof = {**proof, "cuda_providers": providers}
     check(cuda_proof)
     for bad in (
+        {"numerics_before": {**controls, "warn_only": True}},
         {"numerics_after": {**controls, "deterministic": False}},
         {"precision": "bf16-mixed"},
         {"cuda_providers": {"libcublas": "blas"}},
@@ -321,13 +352,41 @@ def test_cuda_provider_roots_and_alias_deduplication(tmp_path, monkeypatch, layo
         numerics.cuda_libraries()
 
 
+def _fixture_maps(contents, path):
+    """Keep the kernel's address and identity fields for this test's file."""
+    return "\n".join(
+        line
+        for line in contents.splitlines()
+        if len(fields := line.split(maxsplit=5)) == 6 and fields[5] == str(path)
+    )
+
+
+def test_linux_mapping_fixture_filters_unrelated_providers_by_exact_path(tmp_path):
+    library = tmp_path / "provider fixtures" / "libcublas.so.13"
+    owned = f"1000-2000 r-xp 00000000 fe:af 888 {library}"
+    unrelated = f"3000-4000 r-xp 00000000 fe:af 999 {tmp_path}/libcublas.so.13"
+    prefix_match = f"5000-6000 r-xp 00000000 fe:af 444 {library}.1"
+    assert _fixture_maps("\n".join((unrelated, owned, prefix_match)), library) == owned
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="requires real Linux procfs")
 def test_real_linux_mapped_provider_view(tmp_path, monkeypatch):
     import mmap
 
-    library = tmp_path / "libcublas.so.13"
+    library = tmp_path.resolve() / "libcublas.so.13"
     library.write_bytes(b"synthetic bytes, never loaded or executed")
     digest = hashlib.sha256(library.read_bytes()).hexdigest()
+    original_read = Path.read_text
+
+    def read(path, *args, **kwargs):
+        contents = original_read(path, *args, **kwargs)
+        return (
+            _fixture_maps(contents, library)
+            if str(path) == "/proc/self/maps"
+            else contents
+        )
+
+    monkeypatch.setattr(Path, "read_text", read)
     version = numerics._file_version(library.stat())
     assert numerics._mapping_identity(library, version) is not None
     with (
