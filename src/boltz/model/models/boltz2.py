@@ -1163,6 +1163,9 @@ class Boltz2(LightningModule):
                             "pair_chains_pae_unweighted",
                         ):
                             pred_dict[key] = out[key]
+                    if "pair_chains_ipsae" in out:
+                        for key in ("pair_chains_ipsae", "pair_chains_ipsae_directional"):
+                            pred_dict[key] = out[key]
                     pred_dict["ptm"] = out["ptm"]
                     pred_dict["iptm"] = out["iptm"]
                     pred_dict["ligand_iptm"] = out["ligand_iptm"]

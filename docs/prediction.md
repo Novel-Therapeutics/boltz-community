@@ -196,7 +196,7 @@ out_dir/
 ├── predictions/                                               # Contains the model's predictions
     ├── [input_file1]/
         ├── [input_file1]_model_0.cif                          # The predicted structure in CIF format, with the inclusion of per token pLDDT scores
-        ├── confidence_[input_file1]_model_0.json              # The confidence scores (confidence_score, ptm, iptm, ligand_iptm, protein_iptm, complex_plddt, complex_iplddt, complex_pde, complex_ipde, complex_pae, complex_ipae, chains_ptm, pair_chains_iptm, chains_pae, pair_chains_pae, and the _unweighted variants of the four PAE summaries)
+        ├── confidence_[input_file1]_model_0.json              # The confidence scores (confidence_score, ptm, iptm, ligand_iptm, protein_iptm, complex_plddt, complex_iplddt, complex_pde, complex_ipde, complex_pae, complex_ipae, chains_ptm, pair_chains_iptm, chains_pae, pair_chains_pae, the _unweighted variants of the four PAE summaries, pair_chains_ipsae and pair_chains_ipsae_directional)
         ├── affinity_[input_file1].json                        # The affinity scores (affinity_pred_value, affinity_probability_binary, affinity_pred_value1, affinity_probability_binary1, affinity_pred_value2, affinity_probability_binary2, affinity_pose_passed_checks)
 
         ├── pae_[input_file1]_model_0.npz                      # The predicted PAE score for every pair of tokens
@@ -273,6 +273,26 @@ Each output folder includes a confidence `.json` file with aggregated confidence
             "1": null
         }
     },
+    "pair_chains_ipsae": {            # ipSAE of each chain pair, symmetric (see below), null when undefined
+        "0": {
+            "0": null,
+            "1": 0.8312
+        },
+        "1": {
+            "0": 0.8312,
+            "1": null
+        }
+    },
+    "pair_chains_ipsae_directional": { # ipSAE of chain j scored on the frames of chain i, null when undefined
+        "0": {
+            "0": null,
+            "1": 0.8312
+        },
+        "1": {
+            "0": 0.7905,
+            "1": null
+        }
+    },
     "chiral_centers_checked": 8,      # Stereocentres in ligands and modified residues that were checked (Boltz-2)
     "chiral_centers_inverted": 0,     # ... predicted as their mirror image
     "chiral_centers_flattened": 0,    # ... predicted nearly planar
@@ -308,6 +328,10 @@ Two caveats when using the unweighted values for binder screening:
 - **The same averaging does not make a published threshold valid for Boltz.** Cutoffs such as `pae_interaction < 10` were calibrated on AlphaFold2's PAE. Boltz predicts its own PAE, and those cutoffs have not been validated on it. Treat them as a starting point and calibrate on your own data.
 
 Both sets exclude padding and the diagonal. The unweighted values also exclude tokens without a valid frame on the aligned axis, as pTM and ipTM do, and match the definition proposed for upstream Boltz in [jwohlwend/boltz#707](https://github.com/jwohlwend/boltz/pull/707). `pair_chains_pae[i][j]` is the error of chain `j` when the structure is aligned on chain `i`, so it is not symmetric. Fields with no valid token pairs are written as `null`.
+
+`pair_chains_ipsae` and `pair_chains_ipsae_directional` follow ipSAE2 ([Dunbrack, 2026](https://doi.org/10.64898/2026.11.02.763449)) with the defaults of its reference implementation, [DunbrackLab/IPSAE2](https://github.com/DunbrackLab/IPSAE2) v0.1.13. For each valid frame of the aligned chain, the scored chain gives a mean of `1 / (1 + (PAE / d0)^2)` over its residues or atoms, and the best frame sets the directional score. The 10 Å PAE cutoff applies only to protein residues and nucleotides, with ligand atoms and ions always counting. For a scored protein, d0 is `1.24 * (n0 - 15)^(1/3) - 1.8` with a 2 Å floor, where n0 is the number of residues that pass. For anything else d0 is 2 Å. A residue tokenized per atom, such as a modified residue, counts once through the mean of its passing atoms. The symmetric score takes the larger direction for two chains of the same type and otherwise aligns on the more complex chain (protein, then nucleic acid, then ligand, then ion), as the reference does. Ions have no frame, so a pair of two ions is `null`.
+
+Frames follow the frame mask Boltz uses for pTM and ipTM. The reference CLI uses a frame mask when one is supplied and otherwise estimates validity from the coordinates, which can differ for ligand atoms with collinear neighbours. Every chain pair is reported, including pairs without a heavy-atom contact within 5 Å that the CLI skips by default. Both fields are computed from the PAE Boltz already predicts, so they do not need `--write_full_pae`. The ipSAE2 preprint reports 0.8 as the Boltz-2 threshold for ligand poses within 5 Å RMSD on its benchmark. As with the PAE thresholds above, calibrate on your own targets before filtering on it.
 
 **Structure checks (Boltz-2).** The confidence scores measure positional error, not stereochemistry, so a sample with an inverted stereocentre scores the same as a correct one. Each sample is therefore checked against the same chirality and bond constraints that `--use_potentials` enforces:
 

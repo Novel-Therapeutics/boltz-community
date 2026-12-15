@@ -203,6 +203,14 @@ properties:
             confidence_data["chains_pae"]
         )
 
+        # Protein + ligand: the final ipSAE aligns on the protein, so it is defined
+        ipsae = confidence_data["pair_chains_ipsae"]
+        directional = confidence_data["pair_chains_ipsae_directional"]
+        assert set(ipsae) == set(directional) == set(confidence_data["chains_pae"])
+        protein, ligand = sorted(ipsae)
+        assert 0.0 <= ipsae[protein][ligand] <= 1.0
+        assert ipsae[protein][ligand] == ipsae[ligand][protein] == directional[protein][ligand]
+
         # --- Structure CIF with ligand ---
         cif_files = _find_files(pred_dir, ".cif")
         assert len(cif_files) > 0, "No .cif output files found"
