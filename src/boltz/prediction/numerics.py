@@ -366,6 +366,19 @@ def cuda_libraries():
     }
 
 
+def cuda_library_seal(providers):
+    """Project the discovered provider paths to the attested ABI content map."""
+    return {name: next(iter(files.values())) for name, files in providers.items()}
+
+
+def checked_cuda_library_mappings(expected):
+    """Verify installed ABI content and the current mapped-provider snapshot."""
+    providers = cuda_libraries()
+    if cuda_library_seal(providers) != expected:
+        raise RuntimeError("strict-v1 installed CUDA provider seal changed")
+    return loaded_cuda_libraries(providers)
+
+
 def _maps_identity(fields):
     return tuple(int(part, 16) for part in fields[3].split(":")), int(fields[4])
 

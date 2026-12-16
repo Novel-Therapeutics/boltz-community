@@ -16,6 +16,7 @@ import importlib.util
 import json
 import multiprocessing
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -26,6 +27,15 @@ from boltz.prediction.seeding import EMBEDDING_SEED, POLICY
 from boltz.upstream.output import OutputConflict, RECORD_MARKER
 
 _TEMPLATE_ORDER = "ordered-candidates-v1"
+STRICT_SCIENTIFIC_IDENTITY = "strict-runtime-v2"
+_STRICT_EXECUTION_FIELDS = {
+    "kernel_before",
+    "kernel_after",
+    "numerics_before",
+    "numerics_after",
+    "precision",
+    "cuda_providers",
+}
 
 _CORE_SOFTWARE = (
     ("torch", "torch"),
@@ -299,6 +309,7 @@ def runtime(
     if numerical_policy == "strict-v1":
         from boltz.prediction.numerics import (
             controls,
+            cuda_library_seal,
             cuda_libraries,
             loaded_cuda_libraries,
         )
@@ -307,9 +318,7 @@ def runtime(
         if kind == "cuda":
             providers = cuda_libraries()
             loaded_cuda_libraries(providers)
-            result["numerics"]["providers"] = {
-                name: next(iter(files.values())) for name, files in providers.items()
-            }
+            result["numerics"]["providers"] = cuda_library_seal(providers)
     if kind == "cpu":
         result["cpu"] = {
             "machine": __import__("platform").machine(),
@@ -850,18 +859,39 @@ def ready(
     if outcome == "complete" and not value["artifacts"]:
         raise OutputConflict("Cannot complete an empty artifact stage")
     value["scientific_sha256"] = _scientific_key(value)
+    if "scientific_identity" in request:
+        value["execution_proof_sha256"] = key(value["audit"].get("execution", {}))
     atomic_json(stage / "ready.json", value)
     return value
 
 
 def _scientific_key(value):
     # Reporting, labels, host scheduling and timestamps are audit metadata.
-    return key(
-        {
-            "request": value["request_sha256"],
-            "execution": value["audit"].get("execution", {}),
-        }
-    )
+    execution = value["audit"].get("execution", {})
+    identity = {"request": value["request_sha256"], "execution": execution}
+    request = value["request"]
+    if "scientific_identity" in request:
+        if request["scientific_identity"] != STRICT_SCIENTIFIC_IDENTITY:
+            raise OutputConflict("Unknown scientific identity version")
+        identity["scientific_identity"] = STRICT_SCIENTIFIC_IDENTITY
+        # Keep integrity hashing defined for partial and failed execution proofs.
+        # Successful execution is validated separately before publication/reuse.
+        if isinstance(execution, dict):
+            identity["execution"] = {
+                name: proof
+                for name, proof in execution.items()
+                if name != "cuda_providers"
+            }
+    return key(identity)
+
+
+def _verify_execution_integrity(value):
+    if value.get("scientific_sha256") != _scientific_key(value):
+        raise OutputConflict("Scientific execution receipt changed")
+    if "scientific_identity" in value["request"] and value.get(
+        "execution_proof_sha256"
+    ) != key(value["audit"].get("execution", {})):
+        raise OutputConflict("Full execution proof changed")
 
 
 def strict_precision(value):
@@ -870,33 +900,58 @@ def strict_precision(value):
 
 
 def _compatible_execution(value, request):
-    if value.get("scientific_sha256") != _scientific_key(value):
-        raise OutputConflict("Scientific execution receipt changed")
     runtime = request.get("runtime", {})
+    actual = value["audit"].get("execution", {})
+    marked = "scientific_identity" in request
+    backend = runtime.get("backend")
+    if marked and (
+        backend not in {"cpu", "cuda"}
+        or "numerics" not in runtime
+        or not isinstance(actual, dict)
+        or actual.keys() != _STRICT_EXECUTION_FIELDS
+        or not isinstance(actual["cuda_providers"], dict)
+    ):
+        raise OutputConflict("Malformed strict-v1 execution proof")
     if "numerics" in runtime:
         expected_numerics = dict(runtime["numerics"])
         providers = expected_numerics.pop("providers", {})
-        actual = value["audit"].get("execution", {})
         loaded = actual.get("cuda_providers", {})
         precision = strict_precision(request["settings"]["precision"])
         loaded_families = {name.rpartition(".so.")[0] for name in loaded}
         if (
             actual.get("precision") != precision
-            or actual.get("numerics_before") != expected_numerics
-            or actual.get("numerics_after") != expected_numerics
-            or (providers and not {"libcublas", "libcusolver"} <= loaded_families)
-            or any(providers.get(name) != digest for name, digest in loaded.items())
+            or key(actual.get("numerics_before")) != key(expected_numerics)
+            or key(actual.get("numerics_after")) != key(expected_numerics)
+            or (
+                (providers or (marked and backend == "cuda"))
+                and not {"libcublas", "libcusolver"} <= loaded_families
+            )
+            or (marked and backend == "cpu" and loaded)
+            or any(
+                name not in providers
+                or providers[name] != digest
+                or (
+                    marked
+                    and (
+                        not isinstance(digest, str)
+                        or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                    )
+                )
+                for name, digest in loaded.items()
+            )
         ):
             raise OutputConflict(
                 "strict-v1 execution proof differs from the validated numerical path"
             )
     expected = runtime.get("kernel_state")
+    if marked and backend == "cpu":
+        expected = {}
+    if marked and not isinstance(expected, dict):
+        raise OutputConflict("Missing strict-v1 kernel state in request")
     if expected is not None:
-        actual = value["audit"].get("execution", {})
-        if (
-            actual.get("kernel_before") != expected
-            or actual.get("kernel_after") != expected
-        ):
+        if key(actual.get("kernel_before")) != key(expected) or key(
+            actual.get("kernel_after")
+        ) != key(expected):
             raise OutputConflict(
                 "Native kernel fallback changed the verified numerical path; staged artifacts were retained. Use a stable kernel configuration in a fresh result directory."
             )
@@ -907,10 +962,10 @@ def verified(stage: Path):
     if (
         value["version"] != POLICY
         or key(value["request"]) != value["request_sha256"]
-        or value.get("scientific_sha256") != _scientific_key(value)
         or inventory(stage / "artifacts") != value["artifacts"]
     ):
         raise OutputConflict(f"Staged artifacts changed: {stage}")
+    _verify_execution_integrity(value)
     return value
 
 
@@ -919,6 +974,7 @@ def publish(stage: Path, destination: Path, receipt: Path, request: dict):
     value = verified(stage)
     if key(value["request"]) != key(request) or value["outcome"] != "complete":
         raise OutputConflict(f"Incompatible staged result: {stage}")
+    _compatible_execution(value, request)
     for relative, wanted in value["artifacts"].items():
         source = stage / "artifacts" / relative
         target = destination / relative
@@ -1029,6 +1085,7 @@ class Session:
                 value["version"] != POLICY
                 or key(value["request"]) != key(request)
                 or value["request_sha256"] != key(request)
+                or value["outcome"] != "complete"
             ):
                 raise OutputConflict(
                     f"{slot}: incompatible {phase} identity; use a fresh result directory"
@@ -1039,12 +1096,12 @@ class Session:
                     raise OutputConflict(
                         f"{slot}: completed {phase} artifact changed: {path}"
                     )
+            _verify_execution_integrity(value)
             _compatible_execution(value, request)
             return True
         self._index_ready()
         for stage, value in self._ready_by_request.get((phase, slot, key(request)), []):
             if value["outcome"] == "complete":
-                _compatible_execution(value, request)
                 publish(stage, self.root, receipt, request)
                 return True
         return False
@@ -1202,6 +1259,8 @@ class Session:
                 "runtime": runtime_facts,
                 "input_corrections": self.corrections,
             }
+            if "numerics" in runtime_facts:
+                request["scientific_identity"] = STRICT_SCIENTIFIC_IDENTITY
             if runtime_facts["backend"] != "cpu":
                 # Host core count is audited separately; feature threads are
                 # fixed, and active accelerator numerics do not depend on it.
@@ -1287,7 +1346,6 @@ class Session:
             accounted.add(slot)
             if value["outcome"] == "complete":
                 try:
-                    _compatible_execution(value, request)
                     publish(
                         marker.parent,
                         self.root,

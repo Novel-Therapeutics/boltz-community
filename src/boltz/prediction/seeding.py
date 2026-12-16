@@ -178,10 +178,9 @@ def record_prediction(function):
         strict = settings.get("numerical_policy") == "strict-v1"
         if strict:
             from boltz.prediction.numerics import (
+                checked_cuda_library_mappings,
                 controls,
-                cuda_libraries,
                 finite_result,
-                loaded_cuda_libraries,
             )
 
             import torch
@@ -221,14 +220,30 @@ def record_prediction(function):
             from boltz.prediction.provenance import kernel_state
 
             before = kernel_state() if self.device.type == "cuda" else {}
-            result = function(self, batch, *args, **kwargs)
+            if strict and kind == "cuda":
+                checked_cuda_library_mappings(expected["providers"])
+            model_error = None
+            try:
+                result = function(self, batch, *args, **kwargs)
+            except BaseException as exc:
+                model_error = exc
+                raise
+            finally:
+                if strict and kind == "cuda":
+                    try:
+                        loaded = checked_cuda_library_mappings(expected["providers"])
+                    except Exception as exc:
+                        if model_error is None:
+                            raise
+                        model_error.add_note(
+                            f"CUDA provider verification also failed: {exc}"
+                        )
             after = kernel_state() if self.device.type == "cuda" else {}
         result[AUDIT_KEY] = {"kernel_before": before, "kernel_after": after}
         if strict:
             after_numerics = controls(kind)
             if after_numerics != before_numerics or before != after:
                 raise RuntimeError("strict-v1 numerical path changed during prediction")
-            loaded = loaded_cuda_libraries(cuda_libraries()) if kind == "cuda" else {}
             if not result["exception"] and not finite_result(result, config["phase"]):
                 result = {
                     "exception": True,
@@ -238,7 +253,7 @@ def record_prediction(function):
             result[AUDIT_KEY].update(
                 numerics_before=before_numerics,
                 numerics_after=after_numerics,
-                cuda_providers=loaded,
+                cuda_providers=loaded if kind == "cuda" else {},
                 precision=precision,
             )
         return result

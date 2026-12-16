@@ -63,17 +63,27 @@ Boltz-2 affinity, including guidance. Use the native CLI with flash attention,
 optional denoiser caching and compiled kernels disabled. Direct model calls,
 distributed prediction and the optimization engine are outside this profile.
 
-On Linux, strict mode verifies mapped CUDA numerical libraries against their
-installed content. When a layered filesystem reports different path and mapping
-identities, a private one-page mapping of the approved library lets the kernel
+On Linux, strict mode checks the seal of installed CUDA numerical libraries
+before and after each model step and verifies mapped libraries against that
+seal. When a layered filesystem reports different path and mapping identities,
+a private one-page mapping of the approved library lets the kernel
 compare both identities in its mapping view. This requires no extra process
 capabilities. Unverifiable providers are refused. Strict mode binds each distinct
 CUDA library ABI and refuses multiple real files for the same library family and ABI.
 
-Strict and native prediction receipts have distinct numerical identities. Use a
-fresh result directory for a change of profile. Strict mode can change outputs,
-runtime and memory use at the same seed. CUDA bitwise equality under this profile
-has yet to be qualified on the fixed Linux Blackwell runtime.
+Strict receipts use the `strict-runtime-v2` scientific identity. It binds the
+request, including the installed library seal, and the effective precision,
+numerical controls and kernel path. The receipt retains the full mapped library
+snapshot in its execution audit and verifies it against a separate hash.
+Different verified snapshots can share a scientific identity. Runtime-compiled
+kernels in persistent Torch or CUDA caches fall outside the installed library
+seal. The cache policy remains an owner decision before separate GPU
+qualification.
+
+Use a fresh result directory for a profile change or when moving from historical
+strict receipts to `strict-runtime-v2`. Strict mode can change outputs, runtime
+and memory use at the same seed. CUDA bitwise equality under this profile has
+yet to be qualified on the fixed Linux Blackwell runtime.
 
 ### Receipts and interrupted runs
 

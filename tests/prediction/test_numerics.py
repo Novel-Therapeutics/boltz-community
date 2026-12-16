@@ -249,37 +249,45 @@ def test_strict_attest_refuses_model_policy_and_trainer_precision():
 
 def test_strict_receipt_rejects_incompatible_execution_proofs():
     from boltz.prediction.provenance import (
+        STRICT_SCIENTIFIC_IDENTITY,
         OutputConflict,
         _compatible_execution,
-        _scientific_key,
     )
 
     controls = {"policy": "strict-v1", "deterministic": True}
-    providers = {"libcublas.so.13": "blas", "libcusolver.so.12": "solver"}
-    request = {"runtime": {"numerics": controls}, "settings": {"precision": 32}}
+    providers = {"libcublas.so.13": "1" * 64, "libcusolver.so.12": "2" * 64}
+    request = {
+        "scientific_identity": STRICT_SCIENTIFIC_IDENTITY,
+        "runtime": {"backend": "cpu", "numerics": controls},
+        "settings": {"precision": 32},
+    }
     proof = {
         "precision": "32-true",
         "numerics_before": controls,
         "numerics_after": controls,
         "cuda_providers": {},
+        "kernel_before": {},
+        "kernel_after": {},
     }
 
     def check(execution):
-        ready = {"request_sha256": "request", "audit": {"execution": execution}}
-        ready["scientific_sha256"] = _scientific_key(ready)
-        _compatible_execution(ready, request)
+        _compatible_execution({"audit": {"execution": execution}}, request)
 
     check(proof)
     with pytest.raises(OutputConflict, match="execution proof differs"):
         check({**proof, "cuda_providers": providers})
-    request["runtime"]["numerics"] = {**controls, "providers": providers}
+    request["runtime"] = {
+        "backend": "cuda",
+        "kernel_state": {},
+        "numerics": {**controls, "providers": providers},
+    }
     cuda_proof = {**proof, "cuda_providers": providers}
     check(cuda_proof)
     for bad in (
         {"numerics_before": {**controls, "warn_only": True}},
         {"numerics_after": {**controls, "deterministic": False}},
         {"precision": "bf16-mixed"},
-        {"cuda_providers": {"libcublas.so.13": "blas"}},
+        {"cuda_providers": {"libcublas.so.13": providers["libcublas.so.13"]}},
         {"cuda_providers": {**providers, "libcusolver.so.12": "wrong"}},
         {"cuda_providers": {**providers, "libcublas.so.12": "unknown"}},
     ):
@@ -398,7 +406,16 @@ def _procfs_line(path):
 def test_mixed_cuda_providers_through_collection_and_reuse(
     tmp_path, monkeypatch, mixed_cuda_providers
 ):
-    from boltz.prediction.provenance import OutputConflict, Session, key, ready
+    from boltz.prediction.provenance import (
+        STRICT_SCIENTIFIC_IDENTITY,
+        OutputConflict,
+        Session,
+        atomic_json,
+        key,
+        publish,
+        ready,
+        verified,
+    )
     from boltz.upstream.output import record_output
 
     files = mixed_cuda_providers
@@ -431,10 +448,18 @@ def test_mixed_cuda_providers_through_collection_and_reuse(
         for name, digest in hashes.items()
         if name != "libnvrtc-builtins.so.13"
     }
+    maps += "\n" + _procfs_line(files["libnvrtc-builtins.so.13"])
+    all_loaded = numerics.loaded_cuda_libraries(providers)
+    assert all_loaded == hashes
     controls = {"policy": "strict-v1", "deterministic": True}
     request = {
         "phase": "structure",
-        "runtime": {"backend": "cuda", "numerics": {**controls, "providers": hashes}},
+        "scientific_identity": STRICT_SCIENTIFIC_IDENTITY,
+        "runtime": {
+            "backend": "cuda",
+            "kernel_state": {},
+            "numerics": {**controls, "providers": hashes},
+        },
         "settings": {"precision": 32},
     }
     execution = {
@@ -442,42 +467,59 @@ def test_mixed_cuda_providers_through_collection_and_reuse(
         "numerics_before": controls,
         "numerics_after": controls,
         "cuda_providers": actual,
+        "kernel_before": {},
+        "kernel_after": {},
     }
     with record_output(tmp_path, "batch") as root:
         session = Session(root)
         stage_root = session.stage("structure")
-        slots = ("valid", "mismatch")
-        for slot in slots:
+        proofs = {
+            "a_failed": ["partial failure proof"],
+            "b_malformed": {**execution, "unknown": "field"},
+            "mismatch": {
+                **execution,
+                "cuda_providers": {
+                    **actual,
+                    "libcublas.so.12": actual["libcublas.so.13"],
+                },
+            },
+            "valid": execution,
+            "valid_full": {**execution, "cuda_providers": all_loaded},
+        }
+        stages = {}
+        for slot, proof in proofs.items():
             stage = stage_root / slot
             raw = stage / f"artifacts/predictions/{slot}/raw.npz"
             raw.parent.mkdir(parents=True)
             raw.write_bytes(b"controlled output")
-            proof = execution
-            if slot == "mismatch":
-                proof = {
-                    **execution,
-                    "cuda_providers": {
-                        **actual,
-                        "libcublas.so.12": actual["libcublas.so.13"],
-                    },
-                }
-            ready(
+            stages[slot] = ready(
                 stage,
                 request,
+                outcome="failed" if slot == "a_failed" else "complete",
                 audit={"slot": slot, "reporting": {}, "execution": proof},
             )
-        session.collect(
-            {
-                "stage_root": str(stage_root),
-                "phase": "structure",
-                "requests": dict.fromkeys(slots, request),
-                "labels": {slot: slot for slot in slots},
-            }
-        )
-        assert (
-            len(session.errors) == 1
-            and "mismatch: strict-v1 execution proof differs" in session.errors[0]
-        )
+        context = {
+            "stage_root": str(stage_root),
+            "phase": "structure",
+            "requests": dict.fromkeys(proofs, request),
+            "labels": {slot: slot for slot in proofs},
+        }
+        session.collect(context)
+        assert session.errors == [
+            "a_failed: structure prediction failed",
+            "b_malformed: Malformed strict-v1 execution proof",
+            "mismatch: strict-v1 execution proof differs from the validated numerical path",
+        ]
+        assert verified(stage_root / "a_failed") == stages["a_failed"]
+        assert not session.receipt("structure", "a_failed").exists()
+        assert not session.receipt("structure", "b_malformed").exists()
+
+        partial = stages["valid"]
+        full = stages["valid_full"]
+        assert partial["scientific_sha256"] == full["scientific_sha256"]
+        assert partial["execution_proof_sha256"] != full["execution_proof_sha256"]
+        assert partial["execution_proof_sha256"] == key(execution)
+        assert full["execution_proof_sha256"] == key(proofs["valid_full"])
         assert (root / "predictions/valid/raw.npz").read_bytes() == b"controlled output"
         assert not (root / "predictions/mismatch").exists()
         assert not session.receipt("structure", "mismatch").exists()
@@ -486,8 +528,34 @@ def test_mixed_cuda_providers_through_collection_and_reuse(
         ).is_file()
         reopened = Session(root)
         assert reopened.reuse("structure", "valid", request)
+        assert reopened.reuse("structure", "valid_full", request)
         with pytest.raises(OutputConflict, match="execution proof differs"):
             reopened.reuse("structure", "mismatch", request)
+
+        stage = stage_root / "valid"
+        receipt = session.receipt("structure", "valid")
+        alternate = {
+            **partial,
+            "audit": {**partial["audit"], "execution": full["audit"]["execution"]},
+        }
+        atomic_json(receipt, alternate)
+        with pytest.raises(OutputConflict, match="Full execution proof changed"):
+            reopened.reuse("structure", "valid", request)
+        atomic_json(stage / "ready.json", alternate)
+        recovery_receipt = tmp_path / "recovered.json"
+        with pytest.raises(OutputConflict, match="Full execution proof changed"):
+            verified(stage)
+        with pytest.raises(OutputConflict, match="Full execution proof changed"):
+            publish(stage, root, recovery_receipt, request)
+        assert not recovery_receipt.exists()
+        with pytest.raises(OutputConflict, match="Full execution proof changed"):
+            Session(root).collect(context)
+        receipt.unlink()  # Simulate interrupted publication with canonical artifacts.
+        with pytest.raises(OutputConflict, match="Full execution proof changed"):
+            Session(root).reuse("structure", "valid", request)
+        atomic_json(stage / "ready.json", partial)
+        assert Session(root).reuse("structure", "valid", request)
+        assert receipt.read_bytes() == (stage / "ready.json").read_bytes()
 
         files["libcublas.so.12"].write_bytes(b"updated CUDA 12 provider")
         changed_hashes = {
@@ -501,7 +569,7 @@ def test_mixed_cuda_providers_through_collection_and_reuse(
         new_request = {
             **request,
             "runtime": {
-                "backend": "cuda",
+                **request["runtime"],
                 "numerics": {**controls, "providers": changed_hashes},
             },
         }
@@ -659,3 +727,198 @@ def test_provider_mapping_namespace_comparison_retains_digest_and_deleted_checks
     fixture_map = fixture_map.rstrip() + " (deleted)\n"
     with pytest.raises(RuntimeError, match="unverified CUDA provider"):
         numerics.loaded_cuda_libraries(accepted)
+
+
+@pytest.mark.parametrize("boundary", ["before", "after", "on_error", "unknown_mapping"])
+def test_strict_model_refuses_unmapped_installed_provider_drift(
+    monkeypatch, mixed_cuda_providers, boundary
+):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from boltz.prediction import provenance, seeding
+
+    files = mixed_cuda_providers
+    installed = numerics.cuda_libraries()
+    seal = numerics.cuda_library_seal(installed)
+    names = ("libcublas.so.13", "libcusolver.so.12")
+    maps = "\n".join(_procfs_line(files[name]) for name in names)
+    read_text = Path.read_text
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda path, *args, **kwargs: (
+            maps if str(path) == "/proc/self/maps" else read_text(path, *args, **kwargs)
+        ),
+    )
+    assert numerics.loaded_cuda_libraries(installed) == {
+        name: seal[name] for name in names
+    }
+    if boundary == "unknown_mapping":
+        unknown = files["libcublas.so.13"].parent.parent / "libnvrtc.so.13"
+        unknown.write_bytes(b"unsealed")
+        maps += "\n" + _procfs_line(unknown)
+    controls = {"policy": "strict-v1", "deterministic": True}
+    monkeypatch.setattr(numerics, "controls", lambda kind: controls)
+    monkeypatch.setattr(provenance, "kernel_state", dict)
+    generator = torch.Generator()
+    monkeypatch.setattr(
+        torch.cuda, "get_rng_state", lambda index: generator.get_state()
+    )
+    monkeypatch.setattr(
+        torch.cuda, "set_rng_state", lambda state, index: generator.set_state(state)
+    )
+    monkeypatch.setattr(torch.cuda, "device", lambda index: nullcontext())
+    monkeypatch.setattr(torch.cuda, "manual_seed", generator.manual_seed)
+    config = seeding.configuration(1, torch.get_num_threads())
+    model = SimpleNamespace(
+        device=torch.device("cuda:0"),
+        predict_args={"numerical_policy": "strict-v1", "record_seed": config},
+        _strict_numerics={**controls, "providers": seal},
+        _strict_precision="32-true",
+    )
+    changed = files["libnvrtc-builtins.so.13"]
+
+    launched = []
+
+    @seeding.record_prediction
+    def step(module, batch):
+        launched.append(True)
+        torch.rand(1, generator=generator)
+        if boundary != "before":
+            changed.write_bytes(b"replacement")
+        if boundary == "on_error":
+            raise ValueError("model failed")
+        return {"exception": True}
+
+    batch = {"record": [object()], seeding.BATCH_KEY: [seeding.policy_digest(config)]}
+    original_rng = generator.get_state()
+    if boundary == "before":
+        changed.write_bytes(b"replacement")
+    expected_message = (
+        "unverified CUDA provider"
+        if boundary == "unknown_mapping"
+        else "installed CUDA provider seal changed"
+    )
+    if boundary == "on_error":
+        with pytest.raises(ValueError, match="model failed") as error:
+            step(model, batch)
+        assert any(expected_message in note for note in error.value.__notes__)
+    else:
+        with pytest.raises(RuntimeError, match=expected_message):
+            step(model, batch)
+    assert torch.equal(generator.get_state(), original_rng)
+    assert bool(launched) == (boundary in {"after", "on_error"})
+    if boundary != "unknown_mapping":
+        assert changed.read_bytes() == b"replacement"
+
+
+def test_strict_cpu_model_step_does_not_access_cuda(monkeypatch):
+    from types import SimpleNamespace
+
+    from boltz.prediction import seeding
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("strict CPU step accessed CUDA")
+
+    monkeypatch.setattr(numerics, "cuda_libraries", unexpected)
+    monkeypatch.setattr(torch.cuda, "_lazy_init", unexpected)
+    config = seeding.configuration(1, torch.get_num_threads())
+    batch = {"record": [object()], seeding.BATCH_KEY: [seeding.policy_digest(config)]}
+
+    @seeding.record_prediction
+    def step(module, batch):
+        torch.rand(1)
+        return {"exception": True}
+
+    with numerics.profile("cpu"):
+        model = SimpleNamespace(
+            device=torch.device("cpu"),
+            predict_args={"numerical_policy": "strict-v1", "record_seed": config},
+            _strict_numerics=numerics.controls("cpu"),
+            _strict_precision="32-true",
+        )
+        rng = torch.get_rng_state()
+        for _ in range(2):
+            proof = step(model, batch)[seeding.AUDIT_KEY]
+            assert proof["cuda_providers"] == {}
+            assert torch.equal(torch.get_rng_state(), rng)
+
+
+def test_historical_strict_receipts_keep_original_integrity_and_version(tmp_path):
+    from types import SimpleNamespace
+
+    from boltz.prediction.provenance import (
+        STRICT_SCIENTIFIC_IDENTITY,
+        OutputConflict,
+        Session,
+        atomic_json,
+        key,
+        publish,
+        ready,
+        verified,
+    )
+    from boltz.upstream.output import record_output
+
+    controls = {"policy": "strict-v1", "deterministic": True}
+    runtime = {"backend": "cpu", "numerics": controls}
+    execution = {
+        "kernel_before": {},
+        "kernel_after": {},
+        "numerics_before": controls,
+        "numerics_after": controls,
+        "cuda_providers": {},
+        "precision": "32-true",
+    }
+    with record_output(tmp_path, "batch") as root:
+        session = Session(root)
+        checkpoint = tmp_path / "model.ckpt"
+        checkpoint.write_bytes(b"checkpoint identity fixture")
+        record = SimpleNamespace(id="sample")
+        session.prepared[record.id] = "prepared"
+        settings = {"precision": 32}
+        phase = dict(
+            phase="structure",
+            checkpoint=checkpoint,
+            settings=settings,
+            reporting={},
+            runtime_facts=runtime,
+        )
+        pending, context = session.phase([record], **phase)
+        assert pending.records == [record]
+        current = context["requests"][record.id]
+        assert current["scientific_identity"] == STRICT_SCIENTIFIC_IDENTITY
+        historical = {
+            name: value
+            for name, value in current.items()
+            if name != "scientific_identity"
+        }
+        stage = session.stage("historical")
+        (stage / "artifacts/raw").write_bytes(b"raw")
+        old = ready(
+            stage, historical, audit={"slot": record.id, "execution": execution}
+        )
+        assert old["scientific_sha256"] == key(
+            {"request": key(historical), "execution": execution}
+        )
+        assert "execution_proof_sha256" not in old
+        assert verified(stage) == old
+        assert not Session(root).reuse("structure", record.id, current)
+
+        receipt = session.receipt("structure", record.id)
+        publish(stage, root, receipt, historical)
+        original = receipt.read_bytes()
+        session = Session(root)
+        session.prepared[record.id] = "prepared"
+        pending, _ = session.phase([record], **phase)
+        assert pending.records == []
+        assert "incompatible structure identity" in session.errors[0]
+        assert receipt.read_bytes() == original
+
+        unknown = {**historical, "scientific_identity": "unknown"}
+        atomic_json(
+            stage / "ready.json",
+            {**old, "request": unknown, "request_sha256": key(unknown)},
+        )
+        with pytest.raises(OutputConflict, match="Unknown scientific identity version"):
+            verified(stage)
