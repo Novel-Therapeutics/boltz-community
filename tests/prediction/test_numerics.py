@@ -274,6 +274,19 @@ def test_strict_receipt_rejects_incompatible_execution_proofs():
         _compatible_execution({"audit": {"execution": execution}}, request)
 
     check(proof)
+    for incomplete in (
+        [],
+        {name: value for name, value in proof.items() if name != "cuda_providers"},
+    ):
+        with pytest.raises(OutputConflict, match="Malformed strict-v1 execution proof"):
+            check(incomplete)
+    for field in ("kernel_before", "kernel_after"):
+        with pytest.raises(OutputConflict, match="Native kernel fallback changed"):
+            check({**proof, field: {"kernels": True}})
+    request["runtime"]["backend"] = "mps"
+    with pytest.raises(OutputConflict, match="Malformed strict-v1 execution proof"):
+        check(proof)
+    request["runtime"]["backend"] = "cpu"
     with pytest.raises(OutputConflict, match="execution proof differs"):
         check({**proof, "cuda_providers": providers})
     request["runtime"] = {
@@ -735,9 +748,11 @@ def test_provider_mapping_namespace_comparison_retains_digest_and_deleted_checks
         numerics.loaded_cuda_libraries(accepted)
 
 
-@pytest.mark.parametrize("boundary", ["before", "after", "on_error", "unknown_mapping"])
-def test_strict_model_refuses_unmapped_installed_provider_drift(
-    monkeypatch, mixed_cuda_providers, boundary
+@pytest.mark.parametrize(
+    "boundary", ["before", "after", "on_error", "unknown_mapping", "lazy_load"]
+)
+def test_strict_model_checks_installed_and_mapped_cuda_providers(
+    tmp_path, monkeypatch, mixed_cuda_providers, boundary
 ):
     from contextlib import nullcontext
     from types import SimpleNamespace
@@ -757,9 +772,8 @@ def test_strict_model_refuses_unmapped_installed_provider_drift(
             maps if str(path) == "/proc/self/maps" else read_text(path, *args, **kwargs)
         ),
     )
-    assert numerics.loaded_cuda_libraries(installed) == {
-        name: seal[name] for name in names
-    }
+    initially_mapped = {name: seal[name] for name in names}
+    assert numerics.loaded_cuda_libraries(installed) == initially_mapped
     if boundary == "unknown_mapping":
         unknown = files["libcublas.so.13"].parent.parent / "libnvrtc.so.13"
         unknown.write_bytes(b"unsealed")
@@ -789,8 +803,17 @@ def test_strict_model_refuses_unmapped_installed_provider_drift(
 
     @seeding.record_prediction
     def step(module, batch):
+        nonlocal maps
         launched.append(True)
         torch.rand(1, generator=generator)
+        if boundary == "lazy_load":
+            maps += "\n" + _procfs_line(changed)
+            return {
+                "exception": False,
+                "coords": torch.ones(1, 1, 3),
+                "masks": torch.ones(1, 1, dtype=torch.bool),
+                "confidence_score": torch.ones(1),
+            }
         if boundary != "before":
             changed.write_bytes(b"replacement")
         if boundary == "on_error":
@@ -806,7 +829,46 @@ def test_strict_model_refuses_unmapped_installed_provider_drift(
         if boundary == "unknown_mapping"
         else "installed CUDA provider seal changed"
     )
-    if boundary == "on_error":
+    if boundary == "lazy_load":
+        result = step(model, batch)
+        assert result["exception"] is False
+        proof = result[seeding.AUDIT_KEY]
+        assert proof == {
+            "kernel_before": {},
+            "kernel_after": {},
+            "numerics_before": controls,
+            "numerics_after": controls,
+            "precision": "32-true",
+            "cuda_providers": {
+                **initially_mapped,
+                "libnvrtc-builtins.so.13": seal["libnvrtc-builtins.so.13"],
+            },
+        }
+        request = {
+            "phase": "structure",
+            "scientific_identity": provenance.STRICT_SCIENTIFIC_IDENTITY,
+            "runtime": {
+                "backend": "cuda",
+                "kernel_state": {},
+                "numerics": {**controls, "providers": seal},
+            },
+            "settings": {"precision": 32},
+        }
+        receipts = []
+        for name, execution in (
+            ("before", {**proof, "cuda_providers": initially_mapped}),
+            ("after", proof),
+        ):
+            stage = tmp_path / name
+            (stage / "artifacts").mkdir(parents=True)
+            (stage / "artifacts" / "raw").write_bytes(b"fixture")
+            receipt = provenance.ready(stage, request, audit={"execution": execution})
+            provenance._compatible_execution(receipt, request)
+            receipts.append(receipt)
+        before, after = receipts
+        assert before["scientific_sha256"] == after["scientific_sha256"]
+        assert before["execution_proof_sha256"] != after["execution_proof_sha256"]
+    elif boundary == "on_error":
         with pytest.raises(ValueError, match="model failed") as error:
             step(model, batch)
         assert any(expected_message in note for note in error.value.__notes__)
@@ -814,8 +876,10 @@ def test_strict_model_refuses_unmapped_installed_provider_drift(
         with pytest.raises(RuntimeError, match=expected_message):
             step(model, batch)
     assert torch.equal(generator.get_state(), original_rng)
-    assert bool(launched) == (boundary in {"after", "on_error"})
-    if boundary != "unknown_mapping":
+    assert launched == (
+        [True] if boundary in {"after", "on_error", "lazy_load"} else []
+    )
+    if boundary in {"before", "after", "on_error"}:
         assert changed.read_bytes() == b"replacement"
 
 

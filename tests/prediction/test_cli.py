@@ -338,6 +338,8 @@ def test_strict_guided_cli_proofs_and_completed_reentry(
 ):
     import json
 
+    from boltz.prediction.provenance import key
+
     run, _, loads, calls, root = native_run
     ops, _ = guided_capture(monkeypatch)
     result = run((*STRICT_ARGS, "--use_potentials"))
@@ -352,6 +354,8 @@ def test_strict_guided_cli_proofs_and_completed_reentry(
         )
         declared = receipt["request"]["runtime"]["numerics"]
         proof = receipt["audit"]["execution"]
+        assert receipt["request"]["scientific_identity"] == "strict-runtime-v2"
+        assert receipt["execution_proof_sha256"] == key(proof)
         assert declared == proof["numerics_before"] == proof["numerics_after"]
         assert declared["deterministic"] and declared["fill_uninitialized_memory"]
         assert declared["cudnn_deterministic"]
