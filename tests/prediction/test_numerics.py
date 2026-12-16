@@ -294,6 +294,12 @@ def test_strict_receipt_rejects_incompatible_execution_proofs():
         with pytest.raises(OutputConflict, match="execution proof differs"):
             check({**cuda_proof, **bad})
 
+    # Matching a malformed digest in the declared seal cannot validate it.
+    nonhex_seal = {**providers, "libcusolver.so.12": "g" * 64}
+    request["runtime"]["numerics"]["providers"] = nonhex_seal
+    with pytest.raises(OutputConflict, match="execution proof differs"):
+        check({**cuda_proof, "cuda_providers": nonhex_seal})
+
 
 def test_strict_finiteness_checks_valid_atoms_and_headline_scores():
     result = {
