@@ -30,6 +30,15 @@ def _concat_confidence_outputs(out_dicts):
     return torch.cat(out_dicts, dim=0)
 
 
+def _reorder_confidence_outputs(out, order):
+    """Index every output tensor along dim 0, preserving nested dicts."""
+    if isinstance(out, dict):
+        return {
+            key: _reorder_confidence_outputs(value, order) for key, value in out.items()
+        }
+    return out[order.to(out.device)]
+
+
 class ConfidenceModule(nn.Module):
     """Algorithm 31"""
 
@@ -134,7 +143,9 @@ class ConfidenceModule(nn.Module):
         use_kernels: bool = False,
     ):
         if run_sequentially and multiplicity > 1:
-            assert z.shape[0] == 1, "Not supported with batch size > 1"
+            # Each pass takes one sample of every record, the same batched call as a
+            # single diffusion sample, so chain summaries are keyed the same way
+            batch_size = z.shape[0]
             out_dicts = []
             for sample_idx in range(multiplicity):
                 out_dicts.append(  # noqa: PERF401
@@ -142,7 +153,7 @@ class ConfidenceModule(nn.Module):
                         s_inputs,
                         s,
                         z,
-                        x_pred[sample_idx : sample_idx + 1],
+                        x_pred[sample_idx::multiplicity],
                         feats,
                         pred_distogram_logits,
                         multiplicity=1,
@@ -151,7 +162,17 @@ class ConfidenceModule(nn.Module):
                     )
                 )
 
-            return _concat_confidence_outputs(out_dicts)
+            # Passes come out sample by sample, while x_pred and every caller
+            # expect the samples of one record to sit together
+            order = (
+                torch.arange(batch_size * multiplicity)
+                .view(multiplicity, batch_size)
+                .t()
+                .reshape(-1)
+            )
+            return _reorder_confidence_outputs(
+                _concat_confidence_outputs(out_dicts), order
+            )
 
         s_inputs = self.s_inputs_norm(s_inputs)
         if not self.no_update_s:

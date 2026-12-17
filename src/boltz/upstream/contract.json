@@ -276,7 +276,7 @@
     "model/modules/affinity.py": "164b48db0ae40eab2318724ebafcd5ad92bbf0c38f8d4eb940dd25eac07540f4",
     "model/modules/confidence.py": "32fa6f5a8363ee7b0119c4eb151b07a87fcc28088f96988aaaf8178c9c5a9570",
     "model/modules/confidence_utils.py": "2b71b1e9b675544d8cfc435b27df2e2adb719319ea44f94fffb806a05359c88c",
-    "model/modules/confidencev2.py": "504b663327a5b47fd9a7c9c89a25d3494c6ce2baf1f37454e99061013ff7a1df",
+    "model/modules/confidencev2.py": "a4e87707e5ff8ea06abfb24d49d7e2961493cae2e0a976e00959a144225c1f6e",
     "model/modules/diffusion.py": "26185daa47cd76f624a4919fa0264c5c31b37bcec87deb8bc7144ee34699b89d",
     "model/modules/diffusion_conditioning.py": "6500f3bd894c27d072581810be5548250eba18f1e400af637d554aebc20ce719",
     "model/modules/diffusionv2.py": "920f5d7ff263df28f93f399a4f47442be16f1d1e4af7e183ffe56f6bd1bfc7b6",
