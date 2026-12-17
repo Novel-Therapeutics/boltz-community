@@ -77,13 +77,33 @@ numerical controls and kernel path. The receipt retains the full mapped library
 snapshot in its execution audit and verifies it against a separate hash.
 Different verified snapshots can share a scientific identity. Runtime-compiled
 kernels in persistent Torch or CUDA caches fall outside the installed library
-seal. The cache policy remains an owner decision before separate GPU
-qualification.
+seal.
 
 Use a fresh result directory for a profile change or when moving from historical
 strict receipts to `strict-runtime-v2`. Strict mode can change outputs, runtime
-and memory use at the same seed. CUDA bitwise equality under this profile has
-yet to be qualified on the fixed Linux Blackwell runtime.
+and memory use at the same seed.
+
+On PR #57 source `10aef9512071f02cb1b265100046a42da5eb349f`, all 12 strict
+exact comparisons passed on one Linux RTX PRO 6000 Blackwell GPU with driver
+580.65.06, Python 3.11.12 and PyTorch 2.12.0+cu130. They covered guided and
+ordinary Boltz-2 structure and affinity, Boltz-1 structure, folder order,
+0 and 2 loader workers, renamed and identical inputs, and custom MSA subsampling.
+A cold run started with empty compiler caches. A warm renamed-input run
+received four hash-verified compiler cache files and matched the outputs,
+settings and scientific keys. The two runs retained separately verified
+execution proofs with 17 and 16 mapped libraries. The installed library seal
+does not attest compiler cache files or establish that the warm run used them.
+
+Same-process and fresh-process checks verified completed-result reuse without
+model dispatch. The fresh-process check verified 60 canonical files and 7
+completed receipts. A separate legacy comparison found all five artifact
+files byte-identical under the reviewed equivalence between historical unset
+and explicit disabled cache settings. The original gate failure remains
+recorded. The final report applies to the exact source and settings above.
+Its SHA-256 is `91259d77335bd8eed63d044385f4465d949c83e52c33d5907a173e359bb8dc77`.
+The 2.15.3 release updates package and source-contract metadata after these
+runs. Exactness across other hardware, runtimes, precision or sampling shapes
+and settings remains unqualified. [PR #57 qualification report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#validation-only-amendment--final-qualification-passed)
 
 ### Receipts and interrupted runs
 
@@ -158,8 +178,9 @@ On a Windows RTX 3070 Ti, he observed native guided solo-to-solo coordinate
 drift and exact equality after enabling deterministic controls. Our native
 Blackwell guided solo-versus-folder comparison differed in coordinates while
 the observed model inputs, RNG states and reported confidence and affinity
-matched. A native Blackwell solo repeat and strict qualification remain
-pending. [Ho's public test report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#issuecomment-7650708989)
+matched. A native Blackwell solo repeat remains unverified. See the separate
+[fixed-runtime strict qualification](#strict-numerical-policy).
+[Ho's public test report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#issuecomment-7650708989)
 
 
 ## Input format

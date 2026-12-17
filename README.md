@@ -80,7 +80,7 @@ Community-maintained fork of [Boltz](https://github.com/jwohlwend/boltz) with bu
 
 **Improvements:**
 - Native `boltz predict` supports opt-in per-input RNG isolation across folder order and loader workers with `--seed_policy record-v1`, an explicit `--seed`, and `--batch_size 1`. Native prediction defaults to `legacy`, and experimental `boltz2-opt` retains its existing seed behavior. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [prediction guide](docs/prediction.md#reproducible-individual-inputs))
-- Native predictions can opt into the strict numerical recipe with `--numerical_policy strict-v1` on CPU or single-device Linux CUDA. Strict receipts use the `strict-runtime-v2` identity and a separate execution audit. Use a fresh result directory with historical strict results. The CUDA recipe awaits fixed-runtime qualification. ([prediction guide](docs/prediction.md#strict-numerical-policy))
+- Native predictions can opt into the strict numerical recipe with `--numerical_policy strict-v1` on CPU or single-device Linux CUDA. Strict receipts use the `strict-runtime-v2` identity and a separate execution audit. Use a fresh result directory with historical strict results. On the tested Linux RTX PRO 6000 Blackwell runtime, the PR #57 source passed all 12 strict exact comparisons and both completed-result reuse checks. ([prediction guide](docs/prediction.md#strict-numerical-policy), [qualification report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#validation-only-amendment--final-qualification-passed))
 - Fixed training mmCIF records and added `--msa-dir` to link existing processed protein MSAs ([#38](https://github.com/Novel-Therapeutics/boltz-community/pull/38))
 - `boltz predict` now exits nonzero if any prediction fails and preserves successful outputs ([#39](https://github.com/Novel-Therapeutics/boltz-community/pull/39))
 - Added `chain_ids` to confidence JSON to map score indices to original input chain labels ([#41](https://github.com/Novel-Therapeutics/boltz-community/pull/41))
@@ -111,7 +111,7 @@ Community-maintained fork of [Boltz](https://github.com/jwohlwend/boltz) with bu
 
 **Tests & CI:**
 - Fixed layer test fixtures leaking PyTorch gradient state into later tests ([#45](https://github.com/Novel-Therapeutics/boltz-community/pull/45))
-- The record-v1 code commit (`7d91b51`) passed 988 CPU tests and 9 subtests in each of three Python/PyTorch combinations. ([PR #57 CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/48732556940))
+- The final PR #57 head (`10aef951`) passed 1,030 CPU tests and 9 subtests in each of three Python/PyTorch combinations, with 4 skipped and 67 deselected per job. ([PR #57 CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/49805257693))
 - An earlier native inference snapshot passed 846 CPU tests and 9 subtests in each of three Python/PyTorch combinations, plus 11 T4 smoke and regression tests. The separately recorded Blackwell checks cover the experimental engine's pinned stack. ([Historical CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830835), [historical GPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830842))
 - GitHub Actions CI with CPU runners (every push/PR) and GPU T4 runners (push to main)
 
