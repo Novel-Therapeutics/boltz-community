@@ -20,6 +20,7 @@ from boltz.data.types import (
 from boltz.data.write.mmcif import to_mmcif
 from boltz.data.write.pdb import to_pdb
 from boltz.model.layers.structure_checks import CHECK_KEYS
+from boltz.prediction.provenance import attest, staged_writer
 
 
 class PredictionError(RuntimeError):
@@ -30,6 +31,8 @@ def _check_prediction_failures(
     trainer: Trainer,
     pl_module: LightningModule,
     failed: int,
+    *,
+    defer: bool = False,
 ) -> None:
     """Fail every rank after all successful predictions have been written."""
     # Every rank participates, including workers with no local failures. Keep
@@ -37,7 +40,7 @@ def _check_prediction_failures(
     count = torch.tensor(failed, dtype=torch.int64, device=pl_module.device)
     count = int(trainer.strategy.reduce(count, reduce_op="sum").item())
     print(f"Number of failed examples: {count}")  # noqa: T201
-    if count:
+    if count and not defer:
         msg = (
             f"{count} prediction(s) failed. Successful outputs were kept. "
             "Fix the failed inputs before continuing."
@@ -93,6 +96,8 @@ class BoltzWriter(BasePredictionWriter):
         output_format: Literal["pdb", "mmcif"] = "mmcif",
         boltz2: bool = False,
         write_embeddings: bool = False,
+        *,
+        record_context: dict | None = None,
     ) -> None:
         """Initialize the writer.
 
@@ -117,11 +122,15 @@ class BoltzWriter(BasePredictionWriter):
         self.boltz2 = boltz2
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.write_embeddings = write_embeddings
+        self.record_context = record_context
 
     def on_predict_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         """Start a fresh failure count when this writer is reused."""
         self.failed = 0
+        if self.record_context is not None:
+            attest(self.record_context, trainer, pl_module)
 
+    @staged_writer
     def write_on_batch_end(
         self,
         trainer: Trainer,  # noqa: ARG002
@@ -297,6 +306,10 @@ class BoltzWriter(BasePredictionWriter):
                 # Create path name
                 outname = f"{record.id}_model_{idx_to_rank[model_idx]}"
 
+                if self.record_context is not None:
+                    # Retain raw arrays independently of the chosen text format.
+                    new_structure.dump(struct_dir / f"raw_{outname}.npz")
+
                 # Save the structure
                 if self.output_format == "pdb":
                     path = struct_dir / f"{outname}.pdb"
@@ -352,30 +365,47 @@ class BoltzWriter(BasePredictionWriter):
                     }
                     confidence_summary_dict["chain_ids"] = chain_ids
                     if "complex_pae" in prediction:
-                        confidence_summary_dict["complex_pae"] = _select_prediction_value(
-                            prediction["complex_pae"], start + model_idx
+                        confidence_summary_dict["complex_pae"] = (
+                            _select_prediction_value(
+                                prediction["complex_pae"], start + model_idx
+                            )
                         )
-                        confidence_summary_dict["complex_ipae"] = _select_prediction_value(
-                            prediction["complex_ipae"], start + model_idx
+                        confidence_summary_dict["complex_ipae"] = (
+                            _select_prediction_value(
+                                prediction["complex_ipae"], start + model_idx
+                            )
                         )
-                        confidence_summary_dict["chains_pae"] = _select_prediction_value(
-                            prediction["chains_pae"], start + model_idx
+                        confidence_summary_dict["chains_pae"] = (
+                            _select_prediction_value(
+                                prediction["chains_pae"], start + model_idx
+                            )
                         )
-                        confidence_summary_dict["pair_chains_pae"] = _select_prediction_value(
-                            prediction["pair_chains_pae"], start + model_idx
+                        confidence_summary_dict["pair_chains_pae"] = (
+                            _select_prediction_value(
+                                prediction["pair_chains_pae"], start + model_idx
+                            )
                         )
                     if "complex_pae_unweighted" in prediction:
-                        confidence_summary_dict["complex_pae_unweighted"] = _select_prediction_value(
-                            prediction["complex_pae_unweighted"], start + model_idx
+                        confidence_summary_dict["complex_pae_unweighted"] = (
+                            _select_prediction_value(
+                                prediction["complex_pae_unweighted"], start + model_idx
+                            )
                         )
-                        confidence_summary_dict["complex_ipae_unweighted"] = _select_prediction_value(
-                            prediction["complex_ipae_unweighted"], start + model_idx
+                        confidence_summary_dict["complex_ipae_unweighted"] = (
+                            _select_prediction_value(
+                                prediction["complex_ipae_unweighted"], start + model_idx
+                            )
                         )
-                        confidence_summary_dict["chains_pae_unweighted"] = _select_prediction_value(
-                            prediction["chains_pae_unweighted"], start + model_idx
+                        confidence_summary_dict["chains_pae_unweighted"] = (
+                            _select_prediction_value(
+                                prediction["chains_pae_unweighted"], start + model_idx
+                            )
                         )
-                        confidence_summary_dict["pair_chains_pae_unweighted"] = _select_prediction_value(
-                            prediction["pair_chains_pae_unweighted"], start + model_idx
+                        confidence_summary_dict["pair_chains_pae_unweighted"] = (
+                            _select_prediction_value(
+                                prediction["pair_chains_pae_unweighted"],
+                                start + model_idx,
+                            )
                         )
                     if CHECK_KEYS[0] in prediction:
                         checks = {
@@ -434,7 +464,9 @@ class BoltzWriter(BasePredictionWriter):
         pl_module: LightningModule,
     ) -> None:
         """Report failures across ranks and refuse an incomplete prediction."""
-        _check_prediction_failures(trainer, pl_module, self.failed)
+        _check_prediction_failures(
+            trainer, pl_module, self.failed, defer=self.record_context is not None
+        )
 
 
 class BoltzAffinityWriter(BasePredictionWriter):
@@ -444,6 +476,8 @@ class BoltzAffinityWriter(BasePredictionWriter):
         self,
         data_dir: str,
         output_dir: str,
+        *,
+        record_context: dict | None = None,
     ) -> None:
         """Initialize the writer.
 
@@ -458,11 +492,15 @@ class BoltzAffinityWriter(BasePredictionWriter):
         self.data_dir = Path(data_dir)
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.record_context = record_context
 
     def on_predict_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
         """Start a fresh failure count when this writer is reused."""
         self.failed = 0
+        if self.record_context is not None:
+            attest(self.record_context, trainer, pl_module)
 
+    @staged_writer
     def write_on_batch_end(
         self,
         trainer: Trainer,  # noqa: ARG002
@@ -524,4 +562,6 @@ class BoltzAffinityWriter(BasePredictionWriter):
         pl_module: LightningModule,
     ) -> None:
         """Report failures across ranks and refuse an incomplete prediction."""
-        _check_prediction_failures(trainer, pl_module, self.failed)
+        _check_prediction_failures(
+            trainer, pl_module, self.failed, defer=self.record_context is not None
+        )
