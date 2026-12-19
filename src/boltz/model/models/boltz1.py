@@ -35,6 +35,7 @@ from boltz.model.modules.trunk import (
 )
 from boltz.model.modules.utils import ExponentialMovingAverage
 from boltz.model.optim.scheduler import AlphaFoldLRScheduler
+from boltz.prediction.seeding import record_prediction
 
 
 class Boltz1(LightningModule):
@@ -1163,6 +1164,7 @@ class Boltz1(LightningModule):
         )
         self.best_rmsd.reset()
 
+    @record_prediction
     def predict_step(self, batch: Any, batch_idx: int, dataloader_idx: int = 0) -> Any:
         try:
             out = self(
