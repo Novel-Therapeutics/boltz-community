@@ -3,8 +3,10 @@
 import logging
 import re
 import textwrap
+from itertools import product
 from pathlib import Path
 
+import numpy as np
 import pytest
 from rdkit import Chem
 from rdkit.Chem import AllChem
@@ -795,6 +797,197 @@ class TestChainIdLength:
             parse_boltz_schema(Path("test.yaml"), self._schema(chain_id), ccd={}, boltz_2=True)
 
 
+class TestInferenceConstraintEndpoints:
+    """Pocket and contact references resolve against the input chains."""
+
+    @pytest.fixture
+    def schema(self, monkeypatch):
+        monkeypatch.setattr("boltz.data.parse.schema.get_mol", _mock_residue_mol)
+        return {
+            "version": 1,
+            "sequences": [
+                {"protein": {"id": "A", "sequence": "AAA", "msa": "empty"}},
+                {"ligand": {"id": "B", "smiles": "CCO"}},
+            ],
+        }
+
+    @staticmethod
+    def _parse(schema, constraints, *, boltz_2=True):
+        from boltz.data.parse.schema import parse_boltz_schema
+
+        return parse_boltz_schema(
+            Path("constraints.yaml"),
+            {**schema, "constraints": constraints},
+            ccd={},
+            boltz_2=boltz_2,
+        )
+
+    @pytest.mark.parametrize(("boltz_2", "force"), [(False, False), (True, True)])
+    def test_valid_endpoint_feature_parity(self, schema, boltz_2, force):
+        """Valid pocket restraints retain their exact tuples and features."""
+        import torch
+
+        from boltz.data import const
+        from boltz.data.types import Input
+
+        constraints = [
+            {
+                "pocket": {
+                    "binder": "B",
+                    "contacts": [["A", 1], ["A", np.int64(3)]],
+                    "force": force,
+                }
+            }
+        ]
+        if boltz_2:
+            constraints.append(
+                {"contact": {"token1": ["A", 2], "token2": ["B", "C1"], "force": True}}
+            )
+        target = self._parse(schema, constraints, boltz_2=boltz_2)
+        data = Input(target.structure, {}, target.record)
+        options = target.record.inference_options
+        expected_pocket = [(1, [(0, 0), (0, 2)], 6.0, force)]
+        assert options.pocket_constraints == expected_pocket
+
+        if boltz_2:
+            from boltz.data.feature.featurizerv2 import (
+                process_contact_feature_constraints,
+                process_token_features,
+            )
+            from boltz.data.tokenize.boltz2 import Boltz2Tokenizer
+
+            ligand_start = int(target.structure.chains[1]["atom_idx"])
+            expected_contacts = [((0, 1), (1, ligand_start), 6.0, True)]
+            assert options.contact_constraints == expected_contacts
+            tokens = Boltz2Tokenizer().tokenize(data)
+            actual = process_token_features(
+                tokens,
+                np.random.default_rng(0),
+                inference_pocket_constraints=options.pocket_constraints,
+                inference_contact_constraints=options.contact_constraints,
+            )
+            labels = const.contact_conditioning_info
+            expected = torch.full((6, 6), labels["UNSELECTED"])
+            expected[3:, [0, 2]] = labels["BINDER>POCKET"]
+            expected[[0, 2], 3:] = labels["POCKET>BINDER"]
+            expected[1, 3] = expected[3, 1] = labels["CONTACT"]
+            assert torch.equal(actual["contact_conditioning"].argmax(-1), expected)
+            thresholds = (expected != labels["UNSELECTED"]).float() * 6.0
+            assert torch.equal(actual["contact_threshold"], thresholds)
+
+            guidance = process_contact_feature_constraints(
+                tokens, options.pocket_constraints, options.contact_constraints
+            )
+            res1, res2, res3 = [
+                range(res["atom_idx"], res["atom_idx"] + res["atom_num"])
+                for res in target.structure.residues[:3]
+            ]
+            ligand_atoms = range(ligand_start, ligand_start + 3)
+            expected_pairs = (
+                list(product(ligand_atoms, res1))
+                + list(product(ligand_atoms, res3))
+                + list(product(res2, [ligand_start]))
+            )
+            assert guidance["contact_pair_index"].T.tolist() == [
+                list(pair) for pair in expected_pairs
+            ]
+        else:
+            from boltz.data.feature.featurizer import process_token_features
+            from boltz.data.tokenize.boltz import BoltzTokenizer
+
+            tokens = BoltzTokenizer().tokenize(data)
+            binder, contacts, _, _ = options.pocket_constraints[0]
+            actual = process_token_features(
+                tokens, inference_binder=binder, inference_pocket=contacts
+            )
+            labels = const.pocket_contact_info
+            expected = ("POCKET", "UNSELECTED", "POCKET", "BINDER", "BINDER", "BINDER")
+            assert actual["pocket_feature"].argmax(-1).tolist() == [
+                labels[name] for name in expected
+            ]
+
+    @pytest.mark.parametrize(
+        ("bad_index", "boltz_2", "force"),
+        [(0, True, False), (-1, True, True), (4, False, False), (9999, True, True)],
+    )
+    def test_bad_contact_rejects_whole_pocket(self, schema, bad_index, boltz_2, force):
+        """An invalid contact rejects the input even after a valid contact."""
+        pocket = {
+            "binder": "B",
+            "contacts": [["A", 1], ["A", bad_index]],
+            "force": force,
+        }
+        error = rf"{bad_index} is out of range.*'A'.*1\.\.3"
+        with pytest.raises(ValueError, match=error):
+            self._parse(schema, [{"pocket": pocket}], boltz_2=boltz_2)
+
+    @pytest.mark.parametrize(
+        "index", [True, np.bool_(False), 1.0, 1.5, "1", np.timedelta64(1)]
+    )
+    def test_polymer_references_require_strict_integer(self, schema, index):
+        pocket = {"binder": "B", "contacts": [["A", index]]}
+        with pytest.raises(TypeError, match="for polymer chain 'A'.*1-based integer"):
+            self._parse(schema, [{"pocket": pocket}])
+
+    @pytest.mark.parametrize("endpoint", ["token1", "token2"])
+    def test_contact_constraint_validates_both_endpoints(self, schema, endpoint):
+        contact = {"token1": ["A", 1], "token2": ["B", "C1"], "force": True}
+        contact[endpoint] = ["A", 4]
+        with pytest.raises(ValueError, match=r"4 is out of range.*'A'.*1\.\.3"):
+            self._parse(schema, [{"contact": contact}])
+
+    @pytest.mark.parametrize(
+        ("binder", "reference", "error"),
+        [
+            ("Z", ["A", 1], "Pocket binder 'Z' is not a chain"),
+            (["B"], ["A", 1], r"Pocket binder \['B'\] is not a chain"),
+            ("B", ["Z", 1], "Chain 'Z' not found"),
+            ("A", ["B", "BAD"], "Atom 'BAD' not found in non-polymer chain 'B'"),
+        ],
+    )
+    def test_unknown_endpoint_diagnostic(self, schema, binder, reference, error):
+        pocket = {"binder": binder, "contacts": [reference]}
+        with pytest.raises(ValueError, match=error):
+            self._parse(schema, [{"pocket": pocket}])
+
+    def test_yaml_preprocessing_reports_invalid_constraint(self, schema, tmp_path):
+        """The native preprocessing entry point follows the configured error policy."""
+        import yaml
+
+        from boltz.main import process_input
+
+        schema["constraints"] = [{"pocket": {"binder": "B", "contacts": [["A", 4]]}}]
+        path = tmp_path / "bad.yaml"
+        path.write_text(yaml.safe_dump(schema))
+        kwargs = {
+            "path": path,
+            "ccd": {},
+            "msa_dir": tmp_path,
+            "mol_dir": tmp_path,
+            "boltz2": True,
+            "use_msa_server": False,
+            "msa_server_url": "",
+            "msa_pairing_strategy": "greedy",
+            "msa_server_username": None,
+            "msa_server_password": None,
+            "api_key_header": None,
+            "api_key_value": None,
+            "max_msa_seqs": 1,
+            "processed_msa_dir": tmp_path,
+            "processed_constraints_dir": tmp_path,
+            "processed_templates_dir": tmp_path,
+            "processed_mols_dir": tmp_path,
+            "structure_dir": tmp_path,
+            "records_dir": tmp_path,
+        }
+        error = "Residue index 4 is out of range for chain 'A'"
+        with pytest.raises(ValueError, match=error):
+            process_input(**kwargs)
+        result = process_input(**kwargs, skip_bad_inputs=True)
+        assert result.startswith(f"bad.yaml: {error}")
+        assert list(tmp_path.iterdir()) == [path]
+
+
 class TestEntityChemistryGrouping:
     """Entity reuse must preserve chemistry without weakening MSA consistency."""
 
@@ -830,6 +1023,44 @@ class TestEntityChemistryGrouping:
     def _residue_names(target, chain):
         start = int(chain["res_idx"])
         return list(target.structure.residues[start : start + chain["res_num"]]["name"])
+
+    @pytest.mark.parametrize("polymer", ["dna", "rna"])
+    def test_modified_nucleotide_counts_as_one_residue(self, tmp_path, polymer):
+        from boltz.data.feature.featurizerv2 import process_token_features
+        from boltz.data.parse.schema import parse_boltz_schema
+        from boltz.data.tokenize.boltz2 import Boltz2Tokenizer
+        from boltz.data.types import Input
+
+        sequence = {
+            "id": ["A", "B"],
+            "sequence": "AC",
+            "modifications": [{"position": 2, "ccd": "MOD"}],
+        }
+        contacts = [["A", 2]]
+        schema = {
+            "sequences": [{polymer: sequence}],
+            "constraints": [{"pocket": {"binder": "B", "contacts": contacts}}],
+        }
+        path = tmp_path / "modified.yaml"
+        target = parse_boltz_schema(path, schema, ccd={}, boltz_2=True)
+        options = target.record.inference_options
+        assert options.pocket_constraints == [(1, [(0, 1)], 6.0, False)]
+        tokens = Boltz2Tokenizer().tokenize(Input(target.structure, {}, target.record))
+        features = process_token_features(
+            tokens,
+            np.random.default_rng(0),
+            inference_pocket_constraints=options.pocket_constraints,
+            inference_contact_constraints=[],
+        )
+        pocket_chain = tokens.tokens["asym_id"] == 0
+        modified = tokens.tokens["res_idx"][pocket_chain] == 1
+        conditioned = features["contact_threshold"].numpy().any(axis=1)
+        assert modified.sum() == 1
+        assert tokens.tokens[pocket_chain][modified]["atom_num"].item() > 1
+        np.testing.assert_array_equal(conditioned[pocket_chain], modified)
+        contacts[:] = [["A", 3]]
+        with pytest.raises(ValueError, match=r"3 is out of range.*'A'.*1\.\.2"):
+            parse_boltz_schema(path, schema, ccd={}, boltz_2=True)
 
     @pytest.mark.parametrize("boltz_2", [False, True])
     @pytest.mark.parametrize("reverse", [False, True])
