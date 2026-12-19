@@ -256,7 +256,15 @@ class TestChiralConstraints:
     )
     @pytest.mark.parametrize(
         "smiles",
-        ["C[N@]1CC1C", "C[As@](CC)CCC", "C[Se@+](CC)CCO", "C[P@+](CC)CCC", "C[C@H](CC)CCO"],
+        [
+            "C[N@]1CC1C",
+            "C[As@](CC)CCC",
+            "C[Se@+](CC)CCO",
+            "C[P@+](CC)CCC",
+            "C[C@H](CC)CCO",
+            "C[S@](=O)(=N)CC",
+            "C[P@](=O)(CC)CCC",
+        ],
     )
     def test_other_centres_keep_the_legacy_code(self, module, smiles):
         """Centres outside the supported S/P set are not reinterpreted."""
@@ -267,7 +275,11 @@ class TestChiralConstraints:
         Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
         (centre, code), *_ = Chem.FindMolChiralCenters(mol, includeUnassigned=False)
         idx_map = {i: i for i in range(mol.GetNumAtoms())}
-        ref = [c for c in compute(mol, idx_map) if c.is_reference and c.atom_idxs[3] == centre]
+        ref = [
+            c
+            for c in compute(mol, idx_map)
+            if c.is_reference and c.atom_idxs[3] == centre
+        ]
         assert len(ref) == 1
         assert ref[0].is_r == (code == "R")
 
