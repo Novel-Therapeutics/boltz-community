@@ -738,10 +738,17 @@ def test_native_ipsae_heterogeneous_boltz2_batch_with_multiple_samples(tmp_path)
     )
     model = small_model(True, None)
     model.predict_args.update(write_ipsae=True, write_full_pae=False)
-    # Make the untrained head emit PAE values inside the polymer cutoff.
-    handle = model.confidence_module.confidence_heads.to_pae_logits.register_forward_hook(
-        lambda _mod, _inputs, logits: logits - torch.arange(logits.shape[-1]) / 4
-    )
+    # Give each sequential sample a distinct PAE inside the polymer cutoff.
+    pae_bins = iter((4, 8))
+
+    def set_pae_bin(_module, _inputs, logits):
+        selected = next(pae_bins)
+        logits = torch.full_like(logits, -100.0)
+        logits[..., selected] = 0.0
+        return logits
+
+    pae_head = model.confidence_module.confidence_heads.to_pae_logits
+    handle = pae_head.register_forward_hook(set_pae_bin)
     data = data_module(prepared, mols, manifest.records, None, boltz2=True)
     data.batch_size = 2
     output = tmp_path / "batched"
@@ -750,6 +757,8 @@ def test_native_ipsae_heterogeneous_boltz2_batch_with_multiple_samples(tmp_path)
 
     def capture(batch, *args, **kwargs):
         result = original(batch, *args, **kwargs)
+        # Force a different rank permutation for each record.
+        result["confidence_score"] = torch.tensor([0.8, 0.7, 0.6, 0.9])
         captured.append(result)
         return result
 
@@ -764,16 +773,14 @@ def test_native_ipsae_heterogeneous_boltz2_batch_with_multiple_samples(tmp_path)
     assert prediction["coords"].shape[0] == 4
     score = prediction["pair_chains_ipsae_directional"][0][1]
     assert score[:2].isnan().all()
-    assert (score[2:] > 0).all()
+    assert score[2] > score[3] > 0
 
+    sample_orders = ((0, 1), (1, 0))
     for record_idx, record in enumerate(manifest.records):
         path = output / record.id
         assert not list(path.glob("pae_*.npz"))
         start = 2 * record_idx
-        sample_order = prediction["confidence_score"][start:start + 2].argsort(
-            descending=True
-        )
-        for rank, sample in enumerate(sample_order.tolist()):
+        for rank, sample in enumerate(sample_orders[record_idx]):
             summary = json.loads(
                 (path / f"confidence_{record.id}_model_{rank}.json").read_text()
             )

@@ -201,9 +201,6 @@ def test_sequential_confidence_matches_real_single_sample_passes(batch_size, mon
     if batch_size == 2:
         assert torch.all(batched["iptm"][3:] > 0)
         assert torch.isfinite(batched["pair_chains_pae"][0][1][3:]).all()
-
-
-    if batch_size == 2:
         scores = batched["pair_chains_ipsae_directional"][0][1]
         assert scores[:3].isnan().all()
         assert (scores[3:] > 0).all()
@@ -213,7 +210,15 @@ def test_sequential_confidence_matches_real_single_sample_passes(batch_size, mon
             raise ValueError("synthetic frame construction failure")
 
         monkeypatch.setattr(confidencev2, "compute_frame_pred", fail_frames)
-        failed_frames = module(s_inputs, s, z, coords[:, 0], feats, distogram, write_ipsae=True)
+        inputs = s_inputs, s, z, coords[:, 0], feats, distogram
+        failed_frames = module(*inputs, write_ipsae=True)
+        baseline = module(*inputs)
+        assert set(failed_frames) - set(baseline) == {
+            "pair_chains_ipsae", "pair_chains_ipsae_directional",
+        }
+        for key in baseline:
+            for record in range(batch_size):
+                assert_sample(failed_frames[key], baseline[key], record, record)
         assert failed_frames["pair_chains_ipsae"][0][1].isnan().all()
         assert failed_frames["pair_chains_ipsae_directional"][0][1].isnan().all()
         assert failed_frames["pair_chains_ipsae_directional"][1][0].isnan().all()

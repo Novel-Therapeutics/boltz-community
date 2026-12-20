@@ -1,4 +1,5 @@
 import math
+from itertools import combinations
 
 import pytest
 import torch
@@ -387,17 +388,11 @@ def test_ipsae_nucleic_acid_uses_the_cutoff_and_a_fixed_d0():
 
 
 def test_ipsae_skips_frames_marked_invalid():
-    torch.manual_seed(4)
-    chains = [0] * 30 + [1] * 30
-    feats = _ipsae_feats(chains, list(range(30)) * 2, [PROTEIN] * 60, [6] * 60)
-    pae = torch.rand(1, 60, 60) * 20
-    frames = torch.ones(1, 60, dtype=torch.bool)
-    frames[0, :10] = False
+    feats = _ipsae_feats([0, 0, 1], [0, 1, 0], [PROTEIN] * 3, [6] * 3)
+    pae = torch.tensor([[[0.0, 0.0, 1.0], [0.0, 0.0, 4.0], [5.0, 5.0, 0.0]]])
+    frames = torch.tensor([[False, True, True]])
     _, directional = compute_ipsae(pae, feats, multiplicity=1, frame_mask=frames)
-    _, expected = _ipsae_reference(
-        pae[0].tolist(), chains, {0: "prot", 1: "prot"}, list(range(60)), frames[0].tolist()
-    )
-    _assert_matches(directional, expected)
+    assert directional[0][1].item() == pytest.approx(1 / 5, abs=1e-5)
 
 
 def test_ipsae_multiplicity_batches_are_independent():
@@ -442,3 +437,67 @@ def test_ipsae_requires_finite_pae_to_score_ligands_and_ions(element):
     frames = torch.tensor([[False, True]])
     final, _ = compute_ipsae(pae, feats, multiplicity=1, frame_mask=frames)
     assert final[0][1].isnan()
+
+
+@pytest.mark.parametrize("extra_atom_tokens", [0, 5])
+def test_ipsae_protein_d0_counts_only_residues_that_pass(extra_atom_tokens):
+    residues = list(range(80)) + [10] * extra_atom_tokens
+    length = len(residues)
+    feats = _ipsae_feats(
+        [0] + [1] * length, [0] + residues, [PROTEIN] * (1 + length),
+        [6] * (1 + length),
+    )
+    pae = torch.full((1, length + 1, length + 1), 15.0)
+    passing = torch.tensor(residues) < 50
+    pae[0, 0, 1:][passing] = 4.0
+    _, directional = compute_ipsae(pae, feats, multiplicity=1)
+    d0 = 1.24 * math.cbrt(50 - 15) - 1.8
+    assert directional[0][1].item() == pytest.approx(1 / (1 + (4 / d0) ** 2))
+
+
+def test_ipsae_excludes_padding_in_two_chain_records_with_multiple_samples():
+    asym_ids = [[0, 1, 0, 0], [0, 0, 1, 1]]
+    first, second = (
+        _ipsae_feats(chains, [0, 0, 1, 1], [PROTEIN] * 4, [6] * 4)
+        for chains in asym_ids
+    )
+    feats = {key: torch.cat([first[key], second[key]]) for key in first}
+    feats["token_pad_mask"][0, 2:] = False
+    # The short record has zero PAE to and from both pad tokens.
+    pae = torch.zeros(4, 4, 4)
+    for sample, error in enumerate([2.0, 4.0, 6.0, 8.0]):
+        length = 2 if sample < 2 else 4
+        pae[sample, :length, :length] = error
+    expected = torch.tensor([1 / 2, 1 / 5, 1 / 10, 1 / 17])
+    final, directional = compute_ipsae(pae, feats, multiplicity=2)
+    for table in (final, directional):
+        torch.testing.assert_close(table[0][1], expected)
+        torch.testing.assert_close(table[1][0], expected)
+
+
+def test_ipsae_symmetric_orientation_for_every_pair_of_molecule_types():
+    # The chains are ordered protein, nucleic acid, ligand, ion, two of each.
+    # The later chain would always score better if its frames were chosen.
+    chain_ids = [12, 4, 8, 7, 25, 1, 9, 6]
+    mol_types = [PROTEIN, PROTEIN, DNA, const.chain_type_ids["RNA"]] + [NONPOLYMER] * 4
+    elements = [6, 6, 6, 6, 6, 6, 30, 12]
+    feats = _ipsae_feats(chain_ids, [0] * 8, mol_types, elements)
+    row_errors = torch.arange(8.0, 0.0, -1)
+    pae = row_errors.view(1, 8, 1).expand(1, 8, 8)
+    final, directional = compute_ipsae(pae, feats, multiplicity=1)
+
+    for left, right in combinations(range(8), 2):
+        a, b = chain_ids[left], chain_ids[right]
+        if left == 6:
+            assert final[a][b].isnan() and final[b][a].isnan()
+        else:
+            aligned = right if left // 2 == right // 2 else left
+            expected = 1 / (1 + (float(row_errors[aligned]) / 2) ** 2)
+            assert final[a][b].item() == pytest.approx(expected)
+            assert final[b][a].item() == pytest.approx(expected)
+        for aligned, scored in ((left, b), (right, a)):
+            got = directional[chain_ids[aligned]][scored].item()
+            if aligned >= 6:
+                assert math.isnan(got)
+            else:
+                assert got == pytest.approx(1 / (1 + (float(row_errors[aligned]) / 2) ** 2))

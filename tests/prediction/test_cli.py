@@ -165,6 +165,10 @@ def test_completed_runtime_seed_and_reporting_mismatches_do_not_dispatch(
     run, _, loads, calls, root = native_run
     result = run()
     assert result.exit_code == 0, result.output
+    structure = json.loads(
+        (root / ".boltz-record-v1/receipts/structure/case0.json").read_text()
+    )
+    assert "ipsae" not in structure["audit"]["reporting"]
     previous = {
         str(path): path.read_bytes()
         for path in (root / "predictions").rglob("*")
@@ -424,7 +428,8 @@ def test_strict_model_failure_refuses_success(
             outputs["complex_plddt"].fill_(torch.nan)
 
     guided_capture(monkeypatch, fault)
-    result = run((*STRICT_ARGS, "--use_potentials", "--write_ipsae"))
+    extra = ("--write_ipsae",) if violation == "nonfinite_rank" else ()
+    result = run((*STRICT_ARGS, "--use_potentials", *extra))
     assert result.exit_code == 1, result.output
     assert calls == [("structure", "case0")] and loads == ["structure"]
     state = root / ".boltz-record-v1"

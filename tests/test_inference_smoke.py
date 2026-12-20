@@ -95,18 +95,24 @@ sequences:
             assert len(doc) > 0, "CIF document has no data blocks"
 
         # Verify confidence JSON output
-        json_files = _find_files(pred_dir, ".json")
-        assert len(json_files) > 0, "No confidence JSON files found"
+        confidence_files = [
+            path for path in _find_files(pred_dir, ".json")
+            if os.path.basename(path).startswith("confidence_")
+        ]
+        assert confidence_files, "No confidence JSON files found"
+        for path in confidence_files:
+            with open(path) as stream:
+                summary = json.load(stream)
+            assert "pair_chains_ipsae" not in summary
+            assert "pair_chains_ipsae_directional" not in summary
 
 
 @pytest.mark.slow
 def test_predict_affinity():
     """Run boltz predict with protein+ligand affinity and verify output.
 
-    This mirrors the Phyra Boltz worker's critical path:
-    protein + SMILES ligand with affinity prediction requested.
-    Validates that affinity_probability_binary and affinity_pred_value
-    are present, numeric, and in expected ranges.
+    Use a protein and SMILES ligand with affinity prediction and ipSAE
+    reporting enabled. Check the affinity and structure confidence outputs.
     """
     # Tyrosine (small, drug-like) against a short peptide.
     # Small enough for fast inference, complex enough to exercise
