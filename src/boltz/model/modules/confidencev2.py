@@ -7,6 +7,7 @@ from boltz.data import const
 from boltz.model.layers.confidence_utils import (
     compute_aggregated_metric,
     compute_frame_pred,
+    compute_ipsae,
     compute_pae_summaries,
     compute_ptms,
     compute_unweighted_pae_summaries,
@@ -136,6 +137,8 @@ class ConfidenceModule(nn.Module):
         multiplicity=1,
         run_sequentially=False,
         use_kernels: bool = False,
+        *,
+        write_ipsae: bool = False,
     ):
         if run_sequentially and multiplicity > 1:
             batch_size = z.shape[0]
@@ -159,6 +162,7 @@ class ConfidenceModule(nn.Module):
                         multiplicity=1,
                         run_sequentially=False,
                         use_kernels=use_kernels,
+                        **({"write_ipsae": True} if write_ipsae else {}),
                     )
                 )
 
@@ -237,6 +241,7 @@ class ConfidenceModule(nn.Module):
                 feats=feats,
                 multiplicity=multiplicity,
                 pred_distogram_logits=pred_distogram_logits,
+                **({"write_ipsae": True} if write_ipsae else {}),
             )
         )
         return out_dict
@@ -291,6 +296,8 @@ class ConfidenceHeads(nn.Module):
         feats,
         pred_distogram_logits,
         multiplicity=1,
+        *,
+        write_ipsae: bool = False,
     ):
         if self.use_separate_heads:
             asym_id_token = feats["asym_id"]
@@ -528,5 +535,13 @@ class ConfidenceHeads(nn.Module):
         ) = compute_unweighted_pae_summaries(
             out_dict["pae"], feats, multiplicity, frame_mask=frame_mask
         )
+        if write_ipsae:
+            if frame_mask is None:
+                # A frame construction failure leaves no known valid frames.
+                frame_mask = torch.zeros_like(out_dict["pae"][..., 0], dtype=torch.bool)
+            (
+                out_dict["pair_chains_ipsae"],
+                out_dict["pair_chains_ipsae_directional"],
+            ) = compute_ipsae(out_dict["pae"], feats, multiplicity, frame_mask=frame_mask)
 
         return out_dict

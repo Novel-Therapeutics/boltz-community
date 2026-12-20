@@ -1,5 +1,6 @@
 """Native CLI lifecycle with parsed inputs and real random-weight CPU models."""
 
+import json
 from collections import Counter
 from pathlib import Path
 
@@ -155,9 +156,19 @@ def test_known_structure_and_affinity_failures_do_not_starve_later_phases(native
 def test_completed_runtime_seed_and_reporting_mismatches_do_not_dispatch(
     native_run, monkeypatch
 ):
+    from boltz.model.modules import confidencev2
+
+    def unexpected_scoring(*args, **kwargs):
+        pytest.fail("ipSAE computed without --write_ipsae")
+
+    monkeypatch.setattr(confidencev2, "compute_ipsae", unexpected_scoring)
     run, _, loads, calls, root = native_run
     result = run()
     assert result.exit_code == 0, result.output
+    structure = json.loads(
+        (root / ".boltz-record-v1/receipts/structure/case0.json").read_text()
+    )
+    assert "ipsae" not in structure["audit"]["reporting"]
     previous = {
         str(path): path.read_bytes()
         for path in (root / "predictions").rglob("*")
@@ -168,6 +179,7 @@ def test_completed_runtime_seed_and_reporting_mismatches_do_not_dispatch(
     for extra, reason in (
         (("--seed", "18"), "incompatible structure identity"),
         (("--output_format", "pdb"), "reporting change cannot be materialized"),
+        (("--write_ipsae",), "reporting change cannot be materialized"),
     ):
         result = run(extra)
         assert result.exit_code == 1, result.output
@@ -221,7 +233,12 @@ def test_default_output_stages_relative_template_and_surfaces_refusals(native_ru
 
 
 @pytest.mark.parametrize("native_run", [("boltz1", 2, False)], indirect=True)
-def test_boltz1_cli_records_both_slots_and_resumes_without_model(native_run):
+def test_boltz1_cli_records_both_slots_and_resumes_without_model(native_run, monkeypatch):
+    from boltz.model.modules import confidence
+
+    monkeypatch.setattr(
+        confidence, "compute_ipsae", lambda *args, **kwargs: pytest.fail("unexpected ipSAE")
+    )
     run, _, loads, calls, root = native_run
     first = run()
     assert first.exit_code == 0, first.output
@@ -336,8 +353,6 @@ def guided_capture(monkeypatch, intervention=None):
 def test_strict_guided_cli_proofs_and_completed_reentry(
     native_run, deterministic_off, monkeypatch, capsys
 ):
-    import json
-
     from boltz.prediction.provenance import key
 
     run, _, loads, calls, root = native_run
@@ -387,7 +402,9 @@ def test_strict_guided_cli_proofs_and_completed_reentry(
 
 
 @pytest.mark.parametrize("native_run", [("boltz2", 1, False)], indirect=True)
-@pytest.mark.parametrize("violation", ["operation", "warning", "drift", "nonfinite"])
+@pytest.mark.parametrize(
+    "violation", ["operation", "warning", "drift", "nonfinite", "nonfinite_rank"]
+)
 def test_strict_model_failure_refuses_success(
     native_run, deterministic_off, monkeypatch, violation
 ):
@@ -407,9 +424,12 @@ def test_strict_model_failure_refuses_success(
             torch.use_deterministic_algorithms(True, warn_only=True)
         if outputs is not None and violation == "nonfinite":
             outputs["sample_atom_coords"][:, 0, :] = torch.nan
+        if outputs is not None and violation == "nonfinite_rank":
+            outputs["complex_plddt"].fill_(torch.nan)
 
     guided_capture(monkeypatch, fault)
-    result = run((*STRICT_ARGS, "--use_potentials"))
+    extra = ("--write_ipsae",) if violation == "nonfinite_rank" else ()
+    result = run((*STRICT_ARGS, "--use_potentials", *extra))
     assert result.exit_code == 1, result.output
     assert calls == [("structure", "case0")] and loads == ["structure"]
     state = root / ".boltz-record-v1"
@@ -564,3 +584,89 @@ def test_strict_refuses_unsupported_routes_before_downloads(
     with monkeypatch.context() as env:
         env.setenv("BOLTZ_DENOISER_CACHE", "on")
         refused((), "requires the optional denoiser cache to be off")
+
+
+@pytest.mark.parametrize(
+    "native_run, strict",
+    [(("boltz1", 1, False), False), (("boltz2", 1, False), True)],
+    indirect=["native_run"],
+)
+def test_native_ipsae_structure_output_and_reentry(native_run, strict, request):
+    if strict:
+        request.getfixturevalue("deterministic_off")
+    run, _, loads, calls, root = native_run
+    if not strict:
+        path = root.parent / "inputs/case0.yaml"
+        with path.open("a") as stream:
+            stream.write("  - protein:\n      id: Other\n      sequence: AAA\n      msa: empty\n")
+    args = (
+        "--write_ipsae", "--no_write_full_pae", "--write_embeddings",
+        "--diffusion_samples", "2",
+        *(STRICT_ARGS if strict else ()),
+    )
+    result = run(args)
+    assert result.exit_code == 0, (result.output, result.exception)
+    case = root / "predictions/case0"
+    assert not list(case.glob("pae_*.npz"))
+    assert (case / "embeddings_case0.npz").exists()
+    assert len(list(case.glob("confidence_*.json"))) == 2
+    for rank in range(2):
+        summary = json.loads((case / f"confidence_case0_model_{rank}.json").read_text())
+        assert summary["chain_ids"] == {"0": "A", "1": "L" if strict else "Other"}
+        symmetric = summary["pair_chains_ipsae"]
+        directional = summary["pair_chains_ipsae_directional"]
+        assert symmetric["0"]["0"] is symmetric["1"]["1"] is None
+        assert directional["0"]["0"] is directional["1"]["1"] is None
+        assert 0 <= directional["0"]["1"] <= 1
+        expected = directional["0"]["1"]
+        if not strict:
+            expected = max(expected, directional["1"]["0"])
+        assert symmetric["0"]["1"] == symmetric["1"]["0"] == expected
+    receipts = root / ".boltz-record-v1/receipts"
+    structure = json.loads((receipts / "structure/case0.json").read_text())
+    assert (
+        structure["audit"]["reporting"]["ipsae"]
+        == "ipsae2-v0.1.13-boltz-frame-mask-all-pairs"
+    )
+    if strict:
+        (affinity_path,) = (receipts / "affinity").glob("*.json")
+        affinity = json.loads(affinity_path.read_text())
+        assert "ipsae" not in affinity["audit"]["reporting"]
+        assert structure["request"]["scientific_identity"] == "strict-runtime-v2"
+
+    calls.clear()
+    loads.clear()
+    reentry = run(args)
+    assert reentry.exit_code == 0, reentry.output
+    assert not calls and not loads
+
+
+@pytest.mark.parametrize("native_run", [("boltz2", 1, False)], indirect=True)
+@pytest.mark.parametrize("strict", [False, True])
+def test_nonfinite_ipsae_ligand_aborts_before_writer(
+    native_run, strict, request, monkeypatch
+):
+    from boltz.data import const
+    from boltz.model.modules import confidencev2
+
+    run, _, loads, calls, root = native_run
+    if strict:
+        request.getfixturevalue("deterministic_off")
+    original = confidencev2.compute_ipsae
+
+    def corrupt_ligand_pae(pae, feats, multiplicity, **kwargs):
+        ligand = feats["mol_type"][0] == const.chain_type_ids["NONPOLYMER"]
+        pae = pae.clone()
+        pae[:, :, ligand] = torch.nan
+        return original(pae, feats, multiplicity, **kwargs)
+
+    monkeypatch.setattr(confidencev2, "compute_ipsae", corrupt_ligand_pae)
+    result = run(("--write_ipsae", *(STRICT_ARGS if strict else ())))
+    assert result.exit_code == 1
+    assert isinstance(result.exception, ValueError)
+    assert "Nonfinite ligand/ion PAE" in str(result.exception)
+    assert loads == ["structure"]
+    assert calls == [("structure", "case0")]
+    state = root / ".boltz-record-v1"
+    assert not list((state / "receipts/structure").glob("*.json"))
+    assert not list((state / "stages").glob("structure-*/ready.json"))

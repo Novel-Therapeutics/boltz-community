@@ -422,6 +422,8 @@ class Boltz2(LightningModule):
         diffusion_samples: int = 1,
         max_parallel_samples: Optional[int] = None,
         run_confidence_sequentially: bool = False,
+        *,
+        write_ipsae: bool = False,
     ) -> dict[str, Tensor]:
         with torch.set_grad_enabled(
             self.training and self.structure_prediction_training
@@ -632,6 +634,7 @@ class Boltz2(LightningModule):
                     multiplicity=diffusion_samples,
                     run_sequentially=run_confidence_sequentially,
                     use_kernels=self.use_kernels,
+                    **({"write_ipsae": True} if write_ipsae else {}),
                 )
             )
 
@@ -1109,6 +1112,7 @@ class Boltz2(LightningModule):
                 diffusion_samples=self.predict_args["diffusion_samples"],
                 max_parallel_samples=self.predict_args["max_parallel_samples"],
                 run_confidence_sequentially=True,
+                **({"write_ipsae": True} if self.predict_args.get("write_ipsae") else {}),
             )
             pred_dict = {"exception": False}
             if "keys_dict_batch" in self.predict_args:
@@ -1174,6 +1178,9 @@ class Boltz2(LightningModule):
                             "chains_pae_unweighted",
                             "pair_chains_pae_unweighted",
                         ):
+                            pred_dict[key] = out[key]
+                    if "pair_chains_ipsae" in out:
+                        for key in ("pair_chains_ipsae", "pair_chains_ipsae_directional"):
                             pred_dict[key] = out[key]
                     pred_dict["ptm"] = out["ptm"]
                     pred_dict["iptm"] = out["iptm"]

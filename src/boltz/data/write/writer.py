@@ -192,6 +192,8 @@ class BoltzWriter(BasePredictionWriter):
             "complex_ipae_unweighted",
             "chains_pae_unweighted",
             "pair_chains_pae_unweighted",
+            "pair_chains_ipsae",
+            "pair_chains_ipsae_directional",
             *CHECK_KEYS,
             "pair_chains_iptm",
         ):
@@ -407,6 +409,11 @@ class BoltzWriter(BasePredictionWriter):
                                 start + model_idx,
                             )
                         )
+                    if "pair_chains_ipsae" in prediction:
+                        for key in ("pair_chains_ipsae", "pair_chains_ipsae_directional"):
+                            confidence_summary_dict[key] = _select_prediction_value(
+                                prediction[key], start + model_idx
+                            )
                     if CHECK_KEYS[0] in prediction:
                         checks = {
                             key: int(prediction[key][start + model_idx])

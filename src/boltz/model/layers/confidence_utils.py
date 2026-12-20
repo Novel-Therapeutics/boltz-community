@@ -1,3 +1,5 @@
+import math
+
 import torch
 from torch import nn
 
@@ -272,6 +274,178 @@ def compute_unweighted_pae_summaries(pae, feats, multiplicity, frame_mask=None):
 
     chains_pae = {idx: pair_chains_pae[idx][idx] for idx in asym_ids_list}
     return complex_pae, complex_ipae, chains_pae, pair_chains_pae
+
+
+IPSAE_PAE_CUTOFF = 10.0
+IPSAE_FIXED_D0 = 2.0
+
+# Atomic numbers of the ions in ipSAE2's ion list (Li, Na, K, Rb, Cs, Mg, Ca, Sr,
+# Ba, Mn, Fe, Co, Ni, Cu, Zn, Cd, Al, Ga, Hg, Pb, F, Cl, Br, I)
+IPSAE_ION_ELEMENTS = {
+    3, 11, 19, 37, 55, 12, 20, 38, 56, 25, 26, 27, 28, 29, 30, 48, 13, 31, 80, 82,
+    9, 17, 35, 53,
+}
+
+# Lower rank aligns the pair when two molecule types differ
+_IPSAE_TYPE_RANK = {"prot": 0, "nuc": 1, "lig": 2, "ion": 3}
+
+
+def _ipsae_molecules(asym_id, mol_type, residue_index, elements):
+    """Classify each chain and give every token the scoring unit it belongs to."""
+    types, units = {}, {}
+    for chain in torch.unique(asym_id).tolist():
+        idx = torch.nonzero(asym_id == chain).flatten()
+        kind = mol_type[idx[0]].item()
+        if kind == const.chain_type_ids["PROTEIN"]:
+            types[chain] = "prot"
+        elif kind in (const.chain_type_ids["DNA"], const.chain_type_ids["RNA"]):
+            types[chain] = "nuc"
+        elif len(idx) == 1 and elements[idx[0]].item() in IPSAE_ION_ELEMENTS:
+            types[chain] = "ion"
+        else:
+            types[chain] = "lig"
+        if types[chain] in ("prot", "nuc"):
+            # Residues tokenized per atom (for example modified ones) count once
+            _, unit = torch.unique(residue_index[idx], return_inverse=True)
+        else:
+            unit = torch.arange(len(idx))
+        units[chain] = (idx, unit)
+    return types, units
+
+
+def _ipsae_direction(pae, aligned, frames, scored, unit, scored_type, pae_cutoff):
+    """Best score over the aligned chain's valid frames, or NaN without one."""
+    rows = aligned[frames[aligned]]
+    if len(rows) == 0:
+        return torch.nan
+    block = pae[rows][:, scored]
+    if scored_type in ("prot", "nuc"):
+        passed = torch.isfinite(block) & (block <= pae_cutoff)
+    else:
+        if not torch.isfinite(block).all():
+            msg = "Nonfinite ligand/ion PAE: cannot score the whole molecule"
+            raise ValueError(msg)
+        passed = torch.ones_like(block, dtype=torch.bool)
+    n_units = int(unit.max()) + 1
+    hits = torch.zeros(len(rows), n_units, dtype=block.dtype)
+    hits.index_add_(1, unit, passed.to(block.dtype))
+    n0 = (hits > 0).sum(-1).to(block.dtype)
+    if scored_type == "prot":
+        d0 = torch.clamp(
+            1.24 * torch.sign(torch.clamp(n0, min=1) - 15)
+            * torch.abs(torch.clamp(n0, min=1) - 15) ** (1 / 3) - 1.8,
+            min=IPSAE_FIXED_D0,
+        )
+    else:
+        d0 = torch.full_like(n0, IPSAE_FIXED_D0)
+    tm = torch.where(passed, 1 / (1 + (block / d0.unsqueeze(-1)) ** 2), 0)
+    unit_tm = torch.zeros_like(hits).index_add_(1, unit, tm)
+    unit_mean = torch.where(hits > 0, unit_tm / torch.clamp(hits, min=1), 0)
+    scores = torch.where(n0 > 0, unit_mean.sum(-1) / torch.clamp(n0, min=1), 0)
+    return scores.max().item()
+
+
+def compute_ipsae(pae, feats, multiplicity, frame_mask=None, pae_cutoff=IPSAE_PAE_CUTOFF):
+    """Compute directional and final ipSAE for every pair of molecules.
+
+    Follows ipSAE2 (Dunbrack, 2026, bioRxiv 10.64898/2026.11.02.763449) with the
+    defaults of its reference implementation, DunbrackLab/IPSAE2 v0.1.13. For
+    every valid frame of the aligned molecule, the scored molecule's units give
+    a mean of 1 / (1 + (PAE / d0)^2), and the direction takes the best frame.
+    Protein residues and nucleotides count when PAE <= ``pae_cutoff``. Ligand
+    atoms and ions always count. Nonfinite polymer PAE is excluded, and
+    nonfinite PAE for a scored ligand or ion raises ValueError. d0 is 1.24 (n0 - 15)^(1/3) - 1.8 with a 2 A
+    floor for a scored protein, and 2 A otherwise. A residue tokenized per atom
+    counts once, through the mean of its passing atoms. Ions have no frame.
+
+    The final score takes the larger direction for two molecules of the same
+    type, and otherwise aligns on the more complex one (protein, then nucleic
+    acid, then ligand, then ion).
+
+    Parameters
+    ----------
+    pae : torch.Tensor
+        The aggregated PAE values, shape (B * multiplicity, N, N), in Angstrom,
+        where ``pae[b, i, j]`` is the error of token ``j`` aligned on token ``i``.
+    feats : Dict[str, torch.Tensor]
+        The input features.
+    multiplicity : int
+        The batch size of the diffusion roll-out.
+    frame_mask : torch.Tensor, optional
+        Mask of tokens with a valid frame, shape (B * multiplicity, N). If None,
+        every token except ions counts as a valid frame.
+    pae_cutoff : float
+        PAE threshold in Angstrom for scored protein residues and nucleotides.
+
+    Returns
+    -------
+    Dict[int, Dict[int, Tensor]]
+        pair_chains_ipsae[c1][c2]: final ipSAE of the pair, symmetric, shape
+        (B * multiplicity,). NaN on the diagonal, between two ions and when the
+        chosen direction has no valid frame.
+    Dict[int, Dict[int, Tensor]]
+        pair_chains_ipsae_directional[c1][c2]: ipSAE of chain ``c2`` scored on
+        the frames of chain ``c1``. NaN on the diagonal and without a valid frame.
+
+    """
+    asym_id = feats["asym_id"].repeat_interleave(multiplicity, 0).cpu()
+    pad = feats["token_pad_mask"].repeat_interleave(multiplicity, 0).bool().cpu()
+    mol_type = feats["mol_type"].repeat_interleave(multiplicity, 0).cpu()
+    residue_index = feats["residue_index"].repeat_interleave(multiplicity, 0).cpu()
+    elements = torch.bmm(
+        feats["token_to_rep_atom"].float(), feats["ref_element"].float()
+    ).argmax(-1).repeat_interleave(multiplicity, 0).cpu()
+    if frame_mask is None:
+        frame_mask = pad
+    frame_mask = frame_mask.reshape(pad.shape).bool().cpu() & pad
+    # MPS has no float64, so the move to the CPU comes first
+    pae = pae.detach().cpu().double()
+
+    chains = torch.unique(asym_id[pad]).tolist()
+    final = {c1: {c2: [] for c2 in chains} for c1 in chains}
+    directional = {c1: {c2: [] for c2 in chains} for c1 in chains}
+    for b in range(pae.shape[0]):
+        types, units = _ipsae_molecules(
+            asym_id[b][pad[b]], mol_type[b][pad[b]], residue_index[b][pad[b]],
+            elements[b][pad[b]],
+        )
+        sample_pae = pae[b][pad[b]][:, pad[b]]
+        frames = frame_mask[b][pad[b]].clone()
+        for chain, kind in types.items():
+            if kind == "ion":
+                frames[units[chain][0]] = False
+        for c1 in chains:
+            for c2 in chains:
+                value = torch.nan
+                if c1 != c2 and c1 in types and c2 in types:
+                    (aligned, _), (scored, unit) = units[c1], units[c2]
+                    value = _ipsae_direction(
+                        sample_pae, aligned, frames, scored, unit, types[c2], pae_cutoff
+                    )
+                directional[c1][c2].append(value)
+        for c1 in chains:
+            for c2 in chains:
+                d12, d21 = directional[c1][c2][-1], directional[c2][c1][-1]
+                value = torch.nan
+                if c1 != c2 and c1 in types and c2 in types and not (
+                    types[c1] == types[c2] == "ion"
+                ):
+                    rank1, rank2 = _IPSAE_TYPE_RANK[types[c1]], _IPSAE_TYPE_RANK[types[c2]]
+                    if rank1 == rank2:
+                        defined = [v for v in (d12, d21) if not math.isnan(v)]
+                        value = max(defined) if defined else torch.nan
+                    else:
+                        value = d12 if rank1 < rank2 else d21
+                final[c1][c2].append(value)
+
+    def to_tensors(table):
+        return {
+            c1: {c2: torch.tensor(v, dtype=torch.float32, device=feats["asym_id"].device)
+                 for c2, v in row.items()}
+            for c1, row in table.items()
+        }
+
+    return to_tensors(final), to_tensors(directional)
 
 
 def tm_function(d, Nres):

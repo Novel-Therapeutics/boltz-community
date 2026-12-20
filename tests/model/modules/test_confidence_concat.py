@@ -6,6 +6,7 @@ import torch
 from boltz.model.modules.confidence import (
     _concat_confidence_outputs as concat_confidence_v1,
 )
+from boltz.model.modules import confidencev2
 from boltz.model.modules.confidencev2 import ConfidenceModule
 from boltz.model.modules.confidencev2 import (
     _concat_confidence_outputs as concat_confidence_v2,
@@ -120,7 +121,7 @@ def test_sequential_confidence_keeps_each_record_with_its_samples():
 
 @pytest.mark.parametrize("batch_size", [1, 2])
 @torch.no_grad()
-def test_sequential_confidence_matches_real_single_sample_passes(batch_size):
+def test_sequential_confidence_matches_real_single_sample_passes(batch_size, monkeypatch):
     with torch.random.fork_rng(devices=[]):
         torch.default_generator.manual_seed(42)
         module = ConfidenceModule(
@@ -132,6 +133,10 @@ def test_sequential_confidence_matches_real_single_sample_passes(batch_size):
         ).eval()
         # Distance conditioning is zero-initialized in the untrained module.
         module.dist_bin_pairwise_embed.weight.normal_()
+        # Shift the cross-chain PAE below the cutoff while preserving sample variation.
+        module.confidence_heads.to_pae_inter_logits.register_forward_hook(
+            lambda _mod, _inputs, logits: logits - torch.arange(logits.shape[-1]) / 4
+        )
         s_inputs = torch.randn(batch_size, 4, 8)
         s = torch.randn_like(s_inputs)
         z = torch.randn(batch_size, 4, 4, 4)
@@ -150,6 +155,10 @@ def test_sequential_confidence_matches_real_single_sample_passes(batch_size):
     feats = {
         "asym_id": torch.tensor([[0, 0, 0, 0], [0, 0, 1, 1]])[:batch_size],
         "mol_type": torch.zeros(batch_size, 4, dtype=torch.long),
+        "residue_index": torch.arange(4).expand(batch_size, -1),
+        "ref_element": torch.nn.functional.one_hot(
+            torch.full((batch_size, 12), 6), 128
+        ),
         "frames_idx": torch.arange(12).view(4, 3).expand(batch_size, -1, -1),
         "atom_to_token": atom_to_token,
         "token_to_rep_atom": token_to_rep_atom,
@@ -166,9 +175,10 @@ def test_sequential_confidence_matches_real_single_sample_passes(batch_size):
         distogram,
         multiplicity=3,
         run_sequentially=True,
+        write_ipsae=True,
     )
     single_passes = [
-        module(s_inputs, s, z, coords[:, sample], feats, distogram)
+        module(s_inputs, s, z, coords[:, sample], feats, distogram, write_ipsae=True)
         for sample in range(3)
     ]
 
@@ -191,3 +201,24 @@ def test_sequential_confidence_matches_real_single_sample_passes(batch_size):
     if batch_size == 2:
         assert torch.all(batched["iptm"][3:] > 0)
         assert torch.isfinite(batched["pair_chains_pae"][0][1][3:]).all()
+        scores = batched["pair_chains_ipsae_directional"][0][1]
+        assert scores[:3].isnan().all()
+        assert (scores[3:] > 0).all()
+        assert torch.unique(scores[3:]).numel() == 3
+
+        def fail_frames(*args, **kwargs):
+            raise ValueError("synthetic frame construction failure")
+
+        monkeypatch.setattr(confidencev2, "compute_frame_pred", fail_frames)
+        inputs = s_inputs, s, z, coords[:, 0], feats, distogram
+        failed_frames = module(*inputs, write_ipsae=True)
+        baseline = module(*inputs)
+        assert set(failed_frames) - set(baseline) == {
+            "pair_chains_ipsae", "pair_chains_ipsae_directional",
+        }
+        for key in baseline:
+            for record in range(batch_size):
+                assert_sample(failed_frames[key], baseline[key], record, record)
+        assert failed_frames["pair_chains_ipsae"][0][1].isnan().all()
+        assert failed_frames["pair_chains_ipsae_directional"][0][1].isnan().all()
+        assert failed_frames["pair_chains_ipsae_directional"][1][0].isnan().all()

@@ -7,6 +7,7 @@ from boltz.data import const
 from boltz.model.layers.confidence_utils import (
     compute_aggregated_metric,
     compute_frame_pred,
+    compute_ipsae,
     compute_pae_summaries,
     compute_ptms,
     compute_unweighted_pae_summaries,
@@ -206,6 +207,8 @@ class ConfidenceModule(nn.Module):
         s_diffusion=None,
         run_sequentially=False,
         use_kernels: bool = False,
+        *,
+        write_ipsae: bool = False,
     ):
         if run_sequentially and multiplicity > 1:
             assert z.shape[0] == 1, "Not supported with batch size > 1"
@@ -225,6 +228,7 @@ class ConfidenceModule(nn.Module):
                         else None,
                         run_sequentially=False,
                         use_kernels=use_kernels,
+                        **({"write_ipsae": True} if write_ipsae else {}),
                     )
                 )
 
@@ -327,6 +331,7 @@ class ConfidenceModule(nn.Module):
                 feats=feats,
                 multiplicity=multiplicity,
                 pred_distogram_logits=pred_distogram_logits,
+                **({"write_ipsae": True} if write_ipsae else {}),
             )
         )
 
@@ -381,6 +386,8 @@ class ConfidenceHeads(nn.Module):
         feats,
         pred_distogram_logits,
         multiplicity=1,
+        *,
+        write_ipsae: bool = False,
     ):
         # Compute the pLDDT, PDE, PAE, and resolved logits
         plddt_logits = self.to_plddt_logits(s)
@@ -498,5 +505,10 @@ class ConfidenceHeads(nn.Module):
             ) = compute_unweighted_pae_summaries(
                 out_dict["pae"], feats, multiplicity, frame_mask=frame_mask
             )
+            if write_ipsae:
+                (
+                    out_dict["pair_chains_ipsae"],
+                    out_dict["pair_chains_ipsae_directional"],
+                ) = compute_ipsae(out_dict["pae"], feats, multiplicity, frame_mask=frame_mask)
 
         return out_dict

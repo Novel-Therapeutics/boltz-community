@@ -66,7 +66,10 @@ def synthetic_assets(root):
     return ccd, mol_dir
 
 
-def parsed_inputs(root, *, boltz2, names=("first", "second", "renamed"), ligand=False):
+def parsed_inputs(
+    root, *, boltz2, names=("first", "second", "renamed"), ligand=False,
+    extra_chain_record=None,
+):
     ccd, mols = synthetic_assets(root)
     msa = root / "input.a3m"
     msa.write_text(">query\nAAA\n>one\nACA\n>two\nAaAA\n>three\nA-A\n>four\nAGA\n")
@@ -76,6 +79,8 @@ def parsed_inputs(root, *, boltz2, names=("first", "second", "renamed"), ligand=
         text = f"version: 1\nsequences:\n  - protein:\n      id: A\n      sequence: AAA\n      msa: {msa}\n"
         if ligand:
             text += f"  - ligand:\n      id: L\n      smiles: '{TYROSINE_SMILES}'\nproperties:\n  - affinity:\n      binder: L\n"
+        if name == extra_chain_record:
+            text += f"  - protein:\n      id: Other\n      sequence: AAA\n      msa: {msa}\n"
         path.write_text(text)
         paths.append(path)
     output = root / "prepared"
@@ -725,3 +730,65 @@ def _exercise_staged_models(tmp_path, devices, known_failures):
                 ]
                 == expected
             )
+
+
+def test_native_ipsae_heterogeneous_boltz2_batch_with_multiple_samples(tmp_path):
+    prepared, mols, manifest = parsed_inputs(
+        tmp_path, boltz2=True, names=("monomer", "dimer"), extra_chain_record="dimer"
+    )
+    model = small_model(True, None)
+    model.predict_args.update(write_ipsae=True, write_full_pae=False)
+    # Give each sequential sample a distinct PAE inside the polymer cutoff.
+    pae_bins = iter((4, 8))
+
+    def set_pae_bin(_module, _inputs, logits):
+        selected = next(pae_bins)
+        logits = torch.full_like(logits, -100.0)
+        logits[..., selected] = 0.0
+        return logits
+
+    pae_head = model.confidence_module.confidence_heads.to_pae_logits
+    handle = pae_head.register_forward_hook(set_pae_bin)
+    data = data_module(prepared, mols, manifest.records, None, boltz2=True)
+    data.batch_size = 2
+    output = tmp_path / "batched"
+    captured = []
+    original = model.predict_step
+
+    def capture(batch, *args, **kwargs):
+        result = original(batch, *args, **kwargs)
+        # Force a different rank permutation for each record.
+        result["confidence_score"] = torch.tensor([0.8, 0.7, 0.6, 0.9])
+        captured.append(result)
+        return result
+
+    model.predict_step = capture
+    try:
+        predict(model, data, output, boltz2=True)
+    finally:
+        handle.remove()
+    assert len(captured) == 1
+    prediction = captured[0]
+    assert "pae" not in prediction
+    assert prediction["coords"].shape[0] == 4
+    score = prediction["pair_chains_ipsae_directional"][0][1]
+    assert score[:2].isnan().all()
+    assert score[2] > score[3] > 0
+
+    sample_orders = ((0, 1), (1, 0))
+    for record_idx, record in enumerate(manifest.records):
+        path = output / record.id
+        assert not list(path.glob("pae_*.npz"))
+        start = 2 * record_idx
+        for rank, sample in enumerate(sample_orders[record_idx]):
+            summary = json.loads(
+                (path / f"confidence_{record.id}_model_{rank}.json").read_text()
+            )
+            expected_ids = {"0": "A", "1": "Other"} if record_idx else {"0": "A"}
+            assert summary["chain_ids"] == expected_ids
+            assert summary["confidence_score"] == prediction["confidence_score"][start + sample]
+            for key in ("pair_chains_ipsae", "pair_chains_ipsae_directional"):
+                values = summary[key]
+                assert values["0"]["0"] is values["1"]["1"] is None
+                expected = prediction[key][0][1][start + sample].item() if record_idx else None
+                assert values["0"]["1"] == expected

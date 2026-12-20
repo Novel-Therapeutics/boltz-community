@@ -1227,6 +1227,11 @@ def _records_with_stereocenters(processed: "BoltzProcessedInput") -> list[str]:
     default=None,
 )
 @click.option(
+    "--write_ipsae",
+    is_flag=True,
+    help="Report ipSAE2 interface scores in the structure confidence JSON.",
+)
+@click.option(
     "--write_full_pae/--no_write_full_pae",
     type=bool,
     is_flag=True,
@@ -1469,6 +1474,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
     write_embeddings: bool,
     seed_policy: str = "legacy",
     numerical_policy: str = "native",
+    write_ipsae: bool = False,
 ) -> None:
     """Run predictions with Boltz."""
     from boltz.model.layers.denoiser_inference import cache_enabled
@@ -1824,6 +1830,15 @@ def predict(  # noqa: C901, PLR0915, PLR0912
 
     structure_context = None
     if session is not None:
+        reporting = dict(
+            output_format=output_format,
+            full_pae=write_full_pae,
+            full_pde=write_full_pde,
+            embeddings=write_embeddings,
+        )
+        if write_ipsae:
+            reporting["ipsae"] = "ipsae2-v0.1.13-boltz-frame-mask-all-pairs"
+
         checkpoint = (
             Path(checkpoint).expanduser()
             if checkpoint
@@ -1852,12 +1867,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
                 if accelerator in ("cpu", "mps") or model == "boltz1"
                 else "bf16-mixed",
             ),
-            reporting=dict(
-                output_format=output_format,
-                full_pae=write_full_pae,
-                full_pde=write_full_pde,
-                embeddings=write_embeddings,
-            ),
+            reporting=reporting,
             runtime_facts=runtime_facts,
         )
         processed.manifest = filtered_manifest
@@ -1975,6 +1985,8 @@ def predict(  # noqa: C901, PLR0915, PLR0912
             "write_full_pae": write_full_pae,
             "write_full_pde": write_full_pde,
         }
+        if write_ipsae:
+            predict_args["write_ipsae"] = True
         if record_seed is not None:
             predict_args["record_seed"] = record_seed
         if strict_runtime is not None:

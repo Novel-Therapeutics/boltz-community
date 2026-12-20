@@ -549,7 +549,18 @@ def test_predict_step_accepts_original_sharded_confidence_fields(has_extra_summa
         affinity_prediction = False
         alpha_pae = 1.0
 
-        def __call__(self, batch, **kwargs):
+        def __call__(
+            self,
+            feats,
+            recycling_steps=0,
+            num_sampling_steps=None,
+            multiplicity_diffusion_train=1,
+            diffusion_samples=1,
+            max_parallel_samples=None,
+            run_confidence_sequentially=False,
+        ):
+            # Match the original engine Boltz2.forward signature exactly.
+            assert run_confidence_sequentially
             return scores
 
     mask = torch.tensor([[True]])
@@ -557,6 +568,8 @@ def test_predict_step_accepts_original_sharded_confidence_fields(has_extra_summa
         Model(), {"atom_pad_mask": mask, "token_pad_mask": mask}, 0
     )
     torch.testing.assert_close(result["confidence_score"], torch.tensor([0.4]))
+    assert "pair_chains_ipsae" not in result
+    assert "pair_chains_ipsae_directional" not in result
     assert result["pair_chains_iptm"] == scores["pair_chains_iptm"]
     assert set(summaries).intersection(result) == (
         set(summaries) if has_extra_summaries else set()
