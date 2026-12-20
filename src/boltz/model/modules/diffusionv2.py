@@ -480,8 +480,8 @@ class AtomDiffusion(Module):
                             energy += parameters["resampling_weight"] * component_energy
                     energy_traj = torch.cat((energy_traj, energy.unsqueeze(1)), dim=1)
 
-                    # Compute log G values
-                    if step_idx == 0:
+                    # The first FK update can occur after diffusion step zero.
+                    if energy_traj.shape[1] == 1:
                         log_G = -1 * energy
                     else:
                         log_G = energy_traj[:, -2] - energy_traj[:, -1]

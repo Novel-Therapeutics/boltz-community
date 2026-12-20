@@ -427,6 +427,160 @@ def test_particle_resampling_guidance_and_alignment_parity(monkeypatch, device):
     assert seen[0].hits > 0 and seen[0].closed
 
 
+def _fk_coords(amplitudes):
+    return torch.tensor(amplitudes)[:, None, None] * torch.tensor(
+        [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]
+    )
+
+
+@pytest.fixture
+def run_fk_schedule(monkeypatch):
+    from boltz.model.modules import diffusionv2
+
+    class Potential:
+        def compute_parameters(self, t):
+            return dict(resampling_weight=1.0, guidance_weight=0.1, guidance_interval=1)
+
+        def compute(self, coords, feats, params):
+            return coords[:, 0, 0]
+
+        def compute_gradient(self, coords, feats, params):
+            return coords
+
+    monkeypatch.setattr(
+        diffusionv2, "DiffusionModule", lambda **kwargs: torch.nn.Linear(1, 1)
+    )
+    monkeypatch.setattr(diffusionv2, "get_potentials", lambda *a, **kw: [Potential()])
+
+    def identity_augmentation(batch, device, dtype):
+        rotations = torch.eye(3, device=device, dtype=dtype).expand(batch, -1, -1)
+        return rotations, torch.zeros(batch, 1, 3, device=device, dtype=dtype)
+
+    monkeypatch.setattr(
+        diffusionv2, "compute_random_augmentation", identity_augmentation
+    )
+    # Fix the realized noise while leaving the native schedule and variance in use.
+    monkeypatch.setattr(torch, "randn", lambda *a, **kw: torch.zeros(*a, **kw))
+
+    def run(denoised_chunks, selections, *, batch, cap, contact, interval, **schedule):
+        sampler = AtomDiffusion(
+            score_model_args={"token_s": 1},
+            sigma_data=1,
+            sigma_max=1,
+            gamma_0=0.2,
+            step_scale=1,
+            **schedule,
+        ).eval()
+        chunks = iter(denoised_chunks)
+        choices = iter(selections)
+        weights = []
+        noisy_chunks = []
+
+        def denoise(coords, sigma, network_condition_kwargs):
+            noisy_chunks.append((coords.clone(), sigma))
+            return _fk_coords(next(chunks))
+
+        def multinomial(probabilities, num_samples, replacement):
+            selection = torch.tensor(next(choices))
+            assert replacement
+            assert selection.shape == (probabilities.shape[0], num_samples)
+            weights.append(probabilities.clone())
+            return selection
+
+        monkeypatch.setattr(sampler, "preconditioned_network_forward", denoise)
+        monkeypatch.setattr(torch, "multinomial", multinomial)
+        with torch.inference_mode():
+            output = sampler.sample(
+                torch.ones(batch, 2),
+                multiplicity=1,
+                max_parallel_samples=cap,
+                steering_args=dict(
+                    fk_steering=True,
+                    num_particles=3,
+                    fk_resampling_interval=interval,
+                    fk_lambda=4,
+                    physical_guidance_update=True,
+                    contact_guidance_update=contact,
+                    num_gd_steps=1,
+                ),
+                feats={},
+            )
+        assert len(noisy_chunks) == len(denoised_chunks)
+        assert len(weights) == len(selections)
+        return output["sample_atom_coords"], weights, noisy_chunks
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "contact,gamma_min,noise_scale,first_t_hat",
+    [
+        pytest.param(True, 0.5, 1.003, 1.0, id="structure-no-churn"),
+        pytest.param(False, 0.0, 0.0, 1.2, id="affinity-zero-noise-scale"),
+    ],
+)
+def test_fk_first_energy_at_final_step(
+    run_fk_schedule, contact, gamma_min, noise_scale, first_t_hat
+):
+    output, (weights,), noisy_chunks = run_fk_schedule(
+        # Each step has two record-major chunks for two groups of three particles.
+        [[1, 2, 4, 5], [3, 6], [0.75, 0.25, 0.5, 0.125], [0.5, 0.375]],
+        [[[2], [1]]],
+        batch=2,
+        cap=2,
+        contact=contact,
+        interval=3,
+        num_sampling_steps=2,
+        sigma_min=0.1,
+        gamma_min=gamma_min,
+        noise_scale=noise_scale,
+    )
+
+    # The first FK event follows nonzero guidance at step zero. The final
+    # transition has zero variance, so its logits contain only -4 * energy.
+    assert noisy_chunks[0][1] == pytest.approx(first_t_hat)
+    for (coords, _), amplitudes in zip(noisy_chunks[2:], [[1, 2, 4, 5], [3, 6]]):
+        torch.testing.assert_close(
+            coords, _fk_coords(amplitudes) * (0.9 * (1 - 0.1 / first_t_hat))
+        )
+    expected = torch.tensor([[-3.0, -1.0, -2.0], [-2.0, -0.5, -1.5]]).softmax(dim=1)
+    torch.testing.assert_close(weights, expected)
+    torch.testing.assert_close(output, _fk_coords([0.5, 0.125]))
+
+
+def test_fk_churn_retains_ancestor_energies_and_guidance_correction(run_fk_schedule):
+    output, weights, _ = run_fk_schedule(
+        [[0.1, 0.5, 0.2], [0.3, 0.7, 0.0], [0.6, 0.4, 0.5]],
+        [[[2, 0, 2]], [[2, 1, 0]], [[1]]],
+        batch=1,
+        cap=3,
+        contact=True,
+        interval=1,
+        num_sampling_steps=3,
+        sigma_min=0.25,
+        gamma_min=0,
+        noise_scale=1,
+        rho=1,
+    )
+
+    # Schedule [1, 0.625, 0.25, 0] has positive churn before the final step.
+    # The first draw selects prior energies [0.2, 0.1, 0.2], so the next
+    # differences are [-0.1, -0.6, 0.2]. The two opposite guidance vectors
+    # contribute a likelihood correction of minus the squared x shift / variance.
+    ancestors = torch.tensor([0.2, 0.1, 0.2])
+    shifts = 0.1 * ancestors * (1 - 0.625 / 1.2)
+    correction = -shifts.square() / (0.75**2 - 0.625**2)
+    logits = [
+        torch.tensor([-0.4, -2.0, -0.8]),
+        torch.tensor([-0.4, -2.4, 0.8]) + correction,
+        # After the second draw the prior energies are [0.0, 0.7, 0.3].
+        torch.tensor([-2.4, 1.2, -0.8]),
+    ]
+    for actual, expected in zip(weights, logits):
+        torch.testing.assert_close(actual, expected.softmax(dim=0)[None, :])
+    torch.testing.assert_close(output, _fk_coords([0.4]))
+
+
 @pytest.mark.parametrize("cap", [1, 4, 9])
 def test_record_scope_replays_real_fk_resampling_and_uneven_chunks(monkeypatch, cap):
     """A complete sampling scope owns FK multinomial, guidance and step noise."""
