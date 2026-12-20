@@ -14,73 +14,93 @@ Community-maintained fork of [Boltz](https://github.com/jwohlwend/boltz) with bu
 - Requires Python 3.11+ and PyTorch 2.10+. CPU CI tests Python 3.11 with PyTorch 2.10.0 and Python 3.14 with PyTorch 2.10.0 and 2.15.0. Compatible with Lightning 2.6+
 
 **Bug fixes:**
-- Fixed MSA deletion features losing homolog insertion counts in native Boltz-1/Boltz-2 and the experimental engine ([#53](https://github.com/Novel-Therapeutics/boltz-community/pull/53), adapted from upstream [#734](https://github.com/jwohlwend/boltz/pull/734))
-- Fixed CSV MSAs treating sequence text such as `NA` as missing values, including pandas 3.1 and engine parsing ([#54](https://github.com/Novel-Therapeutics/boltz-community/pull/54), adapted from upstream [#735](https://github.com/jwohlwend/boltz/pull/735))
-- Fixed default mmCIF/PDB parsing crashing when computing chain interfaces ([#55](https://github.com/Novel-Therapeutics/boltz-community/pull/55), upstream [#738](https://github.com/jwohlwend/boltz/pull/738))
-- Fixed identical-sequence chains losing distinct modifications or cyclic settings, including MSA generation and mmCIF output ([#51](https://github.com/Novel-Therapeutics/boltz-community/pull/51), adapted from upstream [#728](https://github.com/jwohlwend/boltz/pull/728))
-- Fixed Boltz-1 training configurations pointing to a nonexistent model module ([#50](https://github.com/Novel-Therapeutics/boltz-community/pull/50), upstream [#726](https://github.com/jwohlwend/boltz/pull/726))
-- Fixed PDB `CONECT` serials when atoms are missing and `TER` records for noncontiguous chain IDs ([#40](https://github.com/Novel-Therapeutics/boltz-community/pull/40))
-- Fixed inconsistent subchain IDs across models in PDB templates ([#42](https://github.com/Novel-Therapeutics/boltz-community/pull/42))
-- Corrected symmetric-chain center-of-mass energies and gradients ([#43](https://github.com/Novel-Therapeutics/boltz-community/pull/43))
-- Fixed ROCm DDP crashes by allocating tensors directly on the target device instead of CPU-then-move ([#654](https://github.com/jwohlwend/boltz/pull/654))
-- Fixed `--write_full_pae` and `--write_full_pde` being ignored, and added matching `--no_write_full_pae` and `--no_write_full_pde` flags ([#602](https://github.com/jwohlwend/boltz/pull/602))
-- Fixed MSA CSV parsing removing paired duplicate sequences across different taxa ([#584](https://github.com/jwohlwend/boltz/pull/584))
-- Fixed MSA feature construction incorrectly including paired sequences as unpaired ([#582](https://github.com/jwohlwend/boltz/pull/582))
-- Fixed consecutive CA filter rejecting valid protein chains containing metal ions ([#576](https://github.com/jwohlwend/boltz/pull/576))
-- Fixed template alignment forcing gapless matches, breaking templates with indels ([#538](https://github.com/jwohlwend/boltz/pull/538))
+
+Version numbers below refer to boltz-community releases.
+
+**Incorrect or potentially invalid predictions**
+
+- Native Boltz-1 and Boltz-2 inference could silently substitute another record after an input failed. Since v2.5.1, the error propagates ([098d63f](https://github.com/Novel-Therapeutics/boltz-community/commit/098d63f))
+- Boltz-2 CPU inference could produce distorted structures with incorrect bond lengths in `bf16-mixed`. Since v2.9.1, the CLI uses float32 on CPU ([#653](https://github.com/jwohlwend/boltz/issues/653))
+- MSA featurization could lose homolog insertion counts by slicing each row from the previous row's deletion data. Native Boltz-1, native Boltz-2 and the experimental engine have read each row from the full chain array since v2.15.2. Predictions can differ when those features change ([#53](https://github.com/Novel-Therapeutics/boltz-community/pull/53), adapted from upstream [#734](https://github.com/jwohlwend/boltz/pull/734))
+- Chains with identical sequences could lose distinct modifications or cyclic settings when grouped together. Since v2.15.1, parsing preserves each chain's settings, automatic MSA generation pairs only when there are distinct protein sequences and mmCIF output preserves chain-specific cyclic bonds ([#51](https://github.com/Novel-Therapeutics/boltz-community/pull/51), adapted from upstream [#728](https://github.com/jwohlwend/boltz/pull/728))
+- CSV MSA parsing discarded duplicate sequences even when they had pairing keys for different taxa. Native parsing has retained those paired rows since v2.3.0 ([#584](https://github.com/jwohlwend/boltz/pull/584))
+- Boltz-2 MSA featurization could include paired rows again as unpaired rows. v2.3.0 tracks paired rows by chain and sequence index ([#582](https://github.com/jwohlwend/boltz/pull/582))
+- Cached or precomputed A3Ms could lose cross-chain pairing when parsed without a taxonomy database. Since v2.9.0, native parsing derives pairing keys from UniRef identifiers when available ([#627](https://github.com/jwohlwend/boltz/issues/627))
+- Forced gapless template alignments could silently misalign residues around insertions or deletions. Since v2.9.0, alignment allows gaps and maps the resulting aligned segments ([#538](https://github.com/jwohlwend/boltz/pull/538))
+- Symmetric-chain guidance used biased chain centers and incorrect atom gradients. v2.14.0 computes each mean from the valid atoms and distributes its gradient across them ([#43](https://github.com/Novel-Therapeutics/boltz-community/pull/43))
+- Chiral restraints could be missing when ligands lacked assigned stereochemistry. v2.5.0 assigns stereochemistry before computing the constraints ([#589](https://github.com/jwohlwend/boltz/issues/589))
+- Multi-CCD ligand parsing retained leaving atoms. v2.5.0 drops them when parsing these ligands ([#631](https://github.com/jwohlwend/boltz/issues/631))
+- Forced contact restraints could lose all signal when union weights underflowed for large violations. v2.10.3 stabilizes the weight calculation ([#621](https://github.com/jwohlwend/boltz/issues/621), thanks to [#682](https://github.com/jwohlwend/boltz/pull/682))
+- The sign of a term in the soft-OR contact gradient was incorrect. v2.10.3 corrects the derivative used for contact guidance ([7032160](https://github.com/Novel-Therapeutics/boltz-community/commit/7032160))
+- Explicit YAML `bond` constraints between residues lacked guidance bounds and mmCIF `_struct_conn` records. v2.10.1 adds the bond-length bounds and the output connectivity ([#675](https://github.com/jwohlwend/boltz/issues/675))
+- The Boltz-2 affinity pass sampled a separate pose without steering even when `--use_potentials` was set. In the reported chiral-ligand test, the unsteered affinity pose had the wrong stereochemistry. Since v2.12.0, the flag also enables physical steering for affinity, with constraints remapped to atoms retained by the pocket crop. The affinity step took about 2.4× as long with the flag in the reported test ([#30](https://github.com/Novel-Therapeutics/boltz-community/pull/30))
+- Chiral restraints could encode the mirror orientation at three-coordinate R/S-labelled centers: sulfur with charge 0 or +1, or neutral phosphorus. The correction is on main after v2.15.3 (unreleased) ([#59](https://github.com/Novel-Therapeutics/boltz-community/pull/59), thanks to [@ss1738](https://github.com/ss1738))
+- Out-of-range polymer residue references in pocket constraints (Boltz-1 and Boltz-2) or contact constraints (Boltz-2) could silently drop the intended contact. On main after v2.15.3 (unreleased), YAML parsing rejects invalid one-based residue indices, ligand atom names and chain names, including the pocket binder ([#65](https://github.com/Novel-Therapeutics/boltz-community/pull/65), adapted from [upstream #758](https://github.com/jwohlwend/boltz/pull/758) by [@zuhalsicim](https://github.com/zuhalsicim))
+
+**Model inputs, sampling and physical constraints**
+
+- Custom and server-generated CSV MSAs containing sequence text such as `NA` could fail or be skipped when pandas interpreted the text as missing. Since v2.15.2, native and experimental-engine parsing preserve sequence text, including with pandas 3.1 ([#54](https://github.com/Novel-Therapeutics/boltz-community/pull/54), adapted from upstream [#735](https://github.com/jwohlwend/boltz/pull/735))
+- PDB templates could use inconsistent subchain IDs across models. v2.14.0 applies consistent IDs across models and entity metadata ([#42](https://github.com/Novel-Therapeutics/boltz-community/pull/42))
 - Fixed relative MSA paths resolved from CWD instead of input file directory ([#500](https://github.com/jwohlwend/boltz/pull/500))
-- Fixed MSA authentication headers forcing `Content-Type`, which breaks some MSA servers ([#488](https://github.com/jwohlwend/boltz/pull/488))
 - Fixed CLI help/default mismatches and added option validation for MSA pairing strategy ([#463](https://github.com/jwohlwend/boltz/pull/463))
-- Fixed sign error in binding energy calculation documentation ([#363](https://github.com/jwohlwend/boltz/pull/363))
+- v2.4.0 makes MSA subsampling default to enabled, so runs using the default can sample different MSA rows ([#628](https://github.com/jwohlwend/boltz/issues/628))
+- MSAs aligned to a longer UniProt sequence could be rejected for a shorter input construct. Since v2.9.2, native inference trims the MSA to the construct, tolerating up to 5% mismatches ([#6](https://github.com/Novel-Therapeutics/boltz-community/pull/6))
+
+**Confidence scores, ranking and affinity reporting**
+
+- In mixed Boltz-2 structure batches, the batch-wide pTM fallback could use zero iPTM in a record's confidence score when another record had nonzero iPTM. This could change confidence scores even with one diffusion sample per record. On main after v2.15.3 (unreleased), each record uses pTM when its iPTM is effectively zero across all its samples, and iPTM otherwise. Sample ranking applies when a record has multiple samples, a combination previously unsupported in multi-record batches ([#60](https://github.com/Novel-Therapeutics/boltz-community/pull/60))
+- Added missing contact-weighted PAE summaries to `confidence_*.json` in v2.10.0. The fields `complex_pae`, `complex_ipae`, `chains_pae` and `pair_chains_pae` are also written with `--no_write_full_pae` ([#607](https://github.com/jwohlwend/boltz/issues/607))
+- Fixed `--write_full_pae` and `--write_full_pde` being ignored, and added matching `--no_write_full_pae` and `--no_write_full_pde` flags ([#602](https://github.com/jwohlwend/boltz/pull/602))
+- Affinity requests for repeated ligand binders could fail. Since v2.10.0, each requested binder copy gets its own `affinity_<record>_<chain>.json` ([#647](https://github.com/jwohlwend/boltz/issues/647))
+- Corrected the sign in the documented binding-energy conversion ([#363](https://github.com/jwohlwend/boltz/pull/363))
+
+**Output formats and chemical representation**
+
+- v2.14.0 corrects PDB `CONECT` serials when atoms are missing and `TER` records for noncontiguous chain IDs ([#40](https://github.com/Novel-Therapeutics/boltz-community/pull/40))
+- Fixed 2-char elements (Ca, Fe, Br, Cl) misidentified in PDB/mmCIF output ([#458](https://github.com/jwohlwend/boltz/issues/458))
+- Fixed hardcoded "LIG" residue name in PDB HETATM records ([#630](https://github.com/jwohlwend/boltz/issues/630))
+- Fixed mmCIF entity deduplication for chemically distinct ligands ([#630](https://github.com/jwohlwend/boltz/issues/630))
+- PDB output lost ligand bond orders. Since v2.12.0, `CONECT` repeats partners for double and triple bonds ([#196](https://github.com/jwohlwend/boltz/pull/196), thanks to [@chr-szogun](https://github.com/chr-szogun))
+- Fixed PDB output corrupting columns for multi-character chain names: each chain gets a unique one-character ID, with a warning ([#210](https://github.com/jwohlwend/boltz/pull/210), thanks to [@ameya98](https://github.com/ameya98))
+- v2.12.0 restores the missing ring-closing bond in mmCIF output for `cyclic: true` polymers ([#710](https://github.com/jwohlwend/boltz/issues/710), thanks to [@TSC2412](https://github.com/TSC2412))
+
+**Training and fine-tuning**
+
+- The training-data Cα distance filter could reject valid protein chains containing nonstandard residues such as metal ions. Since v2.9.0, it checks only standard residues ([#576](https://github.com/jwohlwend/boltz/pull/576))
+- Boltz-1 training configurations pointed to a nonexistent model module. v2.15.1 corrects the module path ([#50](https://github.com/Novel-Therapeutics/boltz-community/pull/50), upstream [#726](https://github.com/jwohlwend/boltz/pull/726))
+- Fixed a possible stack overflow in training/validation data loading by bounding retries at 10 ([098d63f](https://github.com/Novel-Therapeutics/boltz-community/commit/098d63f))
+- Fixed Boltz-2 fine-tuning/validation crashing on `self.validate_structure`, which the constructor never stored ([#11](https://github.com/Novel-Therapeutics/boltz-community/issues/11))
+- The RCSB training preprocessing pipeline left cluster assignments and MSA references unset, producing uniform cluster weights and no MSAs during training. v2.10.6 populates `cluster_id` and `msa_id` for applicable records. Inference was unaffected ([#686](https://github.com/jwohlwend/boltz/issues/686), [#14](https://github.com/Novel-Therapeutics/boltz-community/issues/14))
+- Fixed `ZeroDivisionError` in the learning-rate scheduler with warmup disabled (training only) ([#709](https://github.com/jwohlwend/boltz/pull/709), thanks to [@edusbarbosa](https://github.com/edusbarbosa))
+
+**Reliability, crashes and error handling**
+
+- Default mmCIF and PDB parsing could crash when computing chain interfaces. v2.15.2 fixes the call to the interface function ([#55](https://github.com/Novel-Therapeutics/boltz-community/pull/55), upstream [#738](https://github.com/jwohlwend/boltz/pull/738))
+- Fixed ROCm DDP crashes by allocating tensors directly on the target device instead of CPU-then-move ([#654](https://github.com/jwohlwend/boltz/pull/654))
+- Fixed MSA authentication headers forcing `Content-Type`, which breaks some MSA servers ([#488](https://github.com/jwohlwend/boltz/pull/488))
 - Fixed broken v1 attention code path in `PairformerLayer` ([#602](https://github.com/jwohlwend/boltz/pull/602))
 - Fixed SIGSEGV crash on ligands with invalid implicit valence ([#649](https://github.com/jwohlwend/boltz/issues/649))
-- Fixed `--subsample_msa` defaulting to False instead of True ([#628](https://github.com/jwohlwend/boltz/issues/628))
-- Fixed 2-char elements (Ca, Fe, Br, Cl) misidentified in PDB/mmCIF output ([#458](https://github.com/jwohlwend/boltz/issues/458))
 - Fixed atom name overflow (>4 chars) crashing large molecule processing ([#494](https://github.com/jwohlwend/boltz/issues/494))
 - Fixed null bytes in A3M files crashing MSA parsing ([#509](https://github.com/jwohlwend/boltz/issues/509))
 - Fixed bfloat16 dtype mismatch in potentials ([#625](https://github.com/jwohlwend/boltz/issues/625))
-- Fixed CCD tar re-download on every run when `mols/` already exists ([#633](https://github.com/jwohlwend/boltz/issues/633))
 - Fixed empty CIF files causing cryptic errors ([#641](https://github.com/jwohlwend/boltz/issues/641))
-- Fixed hardcoded "LIG" residue name in PDB HETATM records ([#630](https://github.com/jwohlwend/boltz/issues/630))
-- Fixed mmCIF entity deduplication for chemically distinct ligands ([#630](https://github.com/jwohlwend/boltz/issues/630))
-- Fixed chirality constraint computation missing stereo assignment ([#589](https://github.com/jwohlwend/boltz/issues/589))
-- Fixed multi-CCD ligands not dropping leaving atoms ([#631](https://github.com/jwohlwend/boltz/issues/631))
-- Fixed `--preprocessing-threads` overcommitting CPUs ([#564](https://github.com/jwohlwend/boltz/issues/564))
-- Fixed a silent wrong answer: inference no longer substitutes a different record when one fails; the error now propagates ([098d63f](https://github.com/Novel-Therapeutics/boltz-community/commit/098d63f))
-- Fixed a possible stack overflow in training/validation data loading by bounding retries at 10 ([098d63f](https://github.com/Novel-Therapeutics/boltz-community/commit/098d63f))
 - Fixed `boltz predict` exiting with code 0 when every input fails validation ([0df0383](https://github.com/Novel-Therapeutics/boltz-community/commit/0df0383))
-- Fixed MSA pairing keys lost when loading cached A3M files ([#627](https://github.com/jwohlwend/boltz/issues/627))
 - Fixed affinity prediction crashing when structure prediction fails (covalent ligands, OOM); affected records are skipped with a warning ([#620](https://github.com/jwohlwend/boltz/issues/620), [#624](https://github.com/jwohlwend/boltz/issues/624))
-- Fixed affinity for repeated ligand binders: each binder copy now gets its own `affinity_<record>_<chain>.json` ([#647](https://github.com/jwohlwend/boltz/issues/647))
 - Fixed Boltz-2 checkpoint loading crash due to extra `mse_rotational_alignment` kwarg ([#644](https://github.com/jwohlwend/boltz/issues/644))
 - Fixed direct Boltz-2 model use from checkpoint hyperparameters crashing during sampling when `steering_args` is missing ([#680](https://github.com/jwohlwend/boltz/issues/680))
 - Fixed empty checkpoint files causing cryptic load aborts: empty cached weights are re-downloaded, with a clear error otherwise ([#664](https://github.com/jwohlwend/boltz/issues/664))
-- Fixed distorted CPU predictions with wrong bond lengths: Boltz-2 ran in `bf16-mixed` on CPU and now uses float32 ([#653](https://github.com/jwohlwend/boltz/issues/653))
-- Fixed missing PAE summaries in `confidence_*.json`: `complex_pae`, `complex_ipae`, `chains_pae` and `pair_chains_pae`, contact-weighted like PDE, also with `--no_write_full_pae` ([#607](https://github.com/jwohlwend/boltz/issues/607))
-- Fixed cuequivariance triangle multiplication crashes by falling back to PyTorch when kernels are unavailable ([#485](https://github.com/jwohlwend/boltz/issues/485), thanks to [#682](https://github.com/jwohlwend/boltz/pull/682))
-- Fixed the same cuequivariance crash in triangle attention, which the v2.10.3 fix missed ([#485](https://github.com/jwohlwend/boltz/issues/485))
-- Fixed forced contact restraints losing all signal when union weighting underflowed for large violations ([#621](https://github.com/jwohlwend/boltz/issues/621), thanks to [#682](https://github.com/jwohlwend/boltz/pull/682))
-- Fixed the contact-union gradient sign, so soft-OR contact restraints pull with the correct magnitude ([7032160](https://github.com/Novel-Therapeutics/boltz-community/commit/7032160))
+- Fixed cuEquivariance triangle multiplication crashes in v2.10.3 by falling back to PyTorch when kernels are unavailable ([#485](https://github.com/jwohlwend/boltz/issues/485), thanks to [#682](https://github.com/jwohlwend/boltz/pull/682))
+- Fixed cuEquivariance triangle attention crashes in v2.10.5 by falling back to manual attention or SDPA when the kernel is unavailable ([#485](https://github.com/jwohlwend/boltz/issues/485))
 - Fixed diffusion ignoring `--max_parallel_samples` when the sample count divides evenly, which could batch everything at once and run out of memory ([#7](https://github.com/Novel-Therapeutics/boltz-community/issues/7))
-- Fixed MSAs rejected as "does not match input sequence" when aligned to a longer UniProt sequence than the input construct: the MSA is now trimmed to the construct, tolerating up to 5% mismatches ([#6](https://github.com/Novel-Therapeutics/boltz-community/pull/6))
 - Fixed PDB templates crashing with `IndexError` when Gemmi drops entity sequences; relative template paths now resolve from the YAML's directory ([#669](https://github.com/jwohlwend/boltz/issues/669))
-- Fixed YAML `bond` constraints between residues (for example ACE-CY3 cyclization) getting no bond-length bounds for guidance and no mmCIF `_struct_conn` ([#675](https://github.com/jwohlwend/boltz/issues/675))
-- Fixed Boltz-2 fine-tuning/validation crashing on `self.validate_structure`, which the constructor never stored ([#11](https://github.com/Novel-Therapeutics/boltz-community/issues/11))
-- Fixed training preprocessing leaving `cluster_id` and `msa_id` empty, so training ran with uniform cluster weights and no MSAs. Inference unaffected; re-preprocess and retrain ([#686](https://github.com/jwohlwend/boltz/issues/686), [#14](https://github.com/Novel-Therapeutics/boltz-community/issues/14))
-- Fixed affinity running about 5× slower than needed: it hard-coded one sample per pass; it now uses `--max_parallel_samples`, capped at `--diffusion_samples_affinity` ([5103619](https://github.com/Novel-Therapeutics/boltz-community/commit/5103619))
-- `--use_potentials` now also steers the affinity pass, which samples its own pose; unsteered, it often had the wrong stereochemistry. The affinity step is about 2.4× slower with the flag ([#30](https://github.com/Novel-Therapeutics/boltz-community/pull/30))
 - Fixed salt-form ligand SMILES aborting the whole affinity batch with an uncatchable RDKit error ([7407b86](https://github.com/Novel-Therapeutics/boltz-community/commit/7407b86))
 - Raised MSA submit and download timeouts from 6.02 s to 300 s, removing spurious `api.colabfold.com` timeouts ([#688](https://github.com/jwohlwend/boltz/pull/688))
 - Fixed transient MSA download errors being cached as `out.tar.gz` and later failing with `tarfile.ReadError`; downloads are validated before caching ([#18](https://github.com/Novel-Therapeutics/boltz-community/pull/18))
-- Fixed `ZeroDivisionError` in the learning-rate scheduler with warmup disabled (training only) ([#709](https://github.com/jwohlwend/boltz/pull/709), thanks to [@edusbarbosa](https://github.com/edusbarbosa))
-- Fixed PDB output losing ligand bond orders: `CONECT` now repeats partners for double and triple bonds ([#196](https://github.com/jwohlwend/boltz/pull/196), thanks to [@chr-szogun](https://github.com/chr-szogun))
-- Fixed PDB output corrupting columns for multi-character chain names: each chain gets a unique one-character ID, with a warning ([#210](https://github.com/jwohlwend/boltz/pull/210), thanks to [@ameya98](https://github.com/ameya98))
 - Fixed chain ids over 5 characters being truncated and failing later with `KeyError`; they are now rejected with a clear error ([#181](https://github.com/jwohlwend/boltz/issues/181), [#188](https://github.com/jwohlwend/boltz/pull/188), thanks to [@alexcritschristoph](https://github.com/alexcritschristoph) and [@jsilter](https://github.com/jsilter))
-- Fixed mmCIF output of `cyclic: true` polymers missing the ring-closing bond ([#710](https://github.com/jwohlwend/boltz/issues/710), thanks to [@TSC2412](https://github.com/TSC2412))
 
 **Improvements:**
 - Native `boltz predict` supports opt-in per-input RNG isolation across folder order and loader workers with `--seed_policy record-v1`, an explicit `--seed`, and `--batch_size 1`. Native prediction defaults to `legacy`, and experimental `boltz2-opt` retains its existing seed behavior. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [prediction guide](docs/prediction.md#reproducible-individual-inputs))
-- Native predictions can opt into the strict numerical recipe with `--numerical_policy strict-v1` on CPU or single-device Linux CUDA. Strict receipts use the `strict-runtime-v2` identity and a separate execution audit. Use a fresh result directory with historical strict results. On the tested Linux RTX PRO 6000 Blackwell runtime, the PR #57 source passed all 12 strict exact comparisons and both completed-result reuse checks. ([prediction guide](docs/prediction.md#strict-numerical-policy), [qualification report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#validation-only-amendment--final-qualification-passed))
+- Native `--numerical_policy strict-v1` on CPU or single-device Linux CUDA requires `--seed_policy record-v1`, an explicit `--seed`, `--batch_size 1` and `--no_kernels`. CUDA also requires the launch-time `CUBLAS_WORKSPACE_CONFIG` setting described in the prediction guide. Strict receipts use the `strict-runtime-v2` identity and a separate execution audit. Historical strict receipts with earlier identities are incompatible with `strict-runtime-v2` reuse. On the tested Linux RTX PRO 6000 Blackwell runtime, the PR #57 source passed all 12 strict exact comparisons and both completed-result reuse checks. ([prediction guide](docs/prediction.md#strict-numerical-policy), [qualification report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#validation-only-amendment--final-qualification-passed))
 - Fixed training mmCIF records and added `--msa-dir` to link existing processed protein MSAs ([#38](https://github.com/Novel-Therapeutics/boltz-community/pull/38))
 - `boltz predict` now exits nonzero if any prediction fails and preserves successful outputs ([#39](https://github.com/Novel-Therapeutics/boltz-community/pull/39))
 - Added `chain_ids` to confidence JSON to map score indices to original input chain labels ([#41](https://github.com/Novel-Therapeutics/boltz-community/pull/41))
@@ -91,6 +111,7 @@ Community-maintained fork of [Boltz](https://github.com/jwohlwend/boltz) with bu
 - `--devices` accepts specific GPU IDs as well as a count, e.g. `--devices 0,1` ([#5](https://github.com/Novel-Therapeutics/boltz-community/pull/5))
 - Added unweighted PAE summaries (`*_unweighted`) alongside the contact-weighted ones, for binder metrics such as `pae_interaction`. See [docs](docs/prediction.md) ([#707](https://github.com/jwohlwend/boltz/pull/707), thanks to [@AtharvaTilewale](https://github.com/AtharvaTilewale))
 - Added `--batch_size` for Boltz-2 structure inference. Affinity stays single-record, and `--use_potentials` needs `--batch_size 1` ([#645](https://github.com/jwohlwend/boltz/issues/645))
+- On main after v2.15.3 (unreleased), native Boltz-2 structure inference supports `--batch_size` and `--diffusion_samples` both above 1. The previous sequential confidence path supported multiple samples only with a single record per batch ([#60](https://github.com/Novel-Therapeutics/boltz-community/pull/60))
 - Documented that converting `affinity_pred_value` to ΔG treats an IC50 as a dissociation constant, which it is not in general ([#698](https://github.com/jwohlwend/boltz/pull/698), thanks to [@Michaelihc](https://github.com/Michaelihc))
 - `boltz predict` warns when an input has stereocentres and `--use_potentials` is off; without it, stereochemistry is often wrong. See [Stereochemistry](docs/prediction.md#stereochemistry) ([#710](https://github.com/jwohlwend/boltz/issues/710))
 - Added structure checks to Boltz-2's `confidence_*.json`: inverted or flattened stereocentres and out-of-range bonds per model. Affinity uses the best sample that passes ([#29](https://github.com/Novel-Therapeutics/boltz-community/pull/29))
@@ -101,19 +122,22 @@ Community-maintained fork of [Boltz](https://github.com/jwohlwend/boltz) with bu
 - Reused activation casts and mask counts in Boltz-2 MSA inference, and released chunked OPM buffers earlier. Initial A10G layer benchmarks saved 13–50%; whole-prediction gain is unmeasured ([#34](https://github.com/Novel-Therapeutics/boltz-community/pull/34), [details](docs/msa-inference.md))
 - Added opt-in denoiser conditioning reuse: `BOLTZ_DENOISER_CACHE=on` (off by default). A10G predictions took 0.19–0.65% less time with identical outputs and scores ([#35](https://github.com/Novel-Therapeutics/boltz-community/pull/35), [details](docs/denoiser-cache.md))
 - Added Anthropic's FlashPairformer triangle kernels for Boltz-2 CUDA bf16 inference when `opt_core` is installed, with cuEquivariance/PyTorch fallbacks ([#33](https://github.com/Novel-Therapeutics/boltz-community/pull/33), [setup](#flashpairformer-kernels), thanks to [@MichalMalyska](https://github.com/MichalMalyska))
-- Added optional FlashAttention-2 / SDPA attention via `--flash_attn`: less memory and faster on Ampere+ GPUs, numerically equivalent ([#13](https://github.com/Novel-Therapeutics/boltz-community/pull/13))
+- Added optional FlashAttention-2 / SDPA via `--flash_attn` for lower memory use and faster attention on Ampere+ GPUs. Under CUDA autocast, the Boltz-2 sequence attention path can use bfloat16 where the stock path uses float32, so predictions and scores may differ ([#13](https://github.com/Novel-Therapeutics/boltz-community/pull/13))
 - Checkpoints are staged on CPU before moving to the accelerator: ~1.75 s faster warm load and ~4.4 GiB less peak VRAM, for ~1 GiB more host RAM ([#16](https://github.com/Novel-Therapeutics/boltz-community/pull/16), thanks to [@corinwagen](https://github.com/corinwagen))
 - Cached molecule file reads and symmetry deserialization across samples ([b2d9e06](https://github.com/Novel-Therapeutics/boltz-community/commit/b2d9e06))
 - Removed a dead O(n_tokens × n_chains) loop in pocket distance computation ([6dae342](https://github.com/Novel-Therapeutics/boltz-community/commit/6dae342))
 - Tensors across model modules now allocated directly on device instead of CPU-then-transfer ([#654](https://github.com/jwohlwend/boltz/pull/654))
 - Vectorized the featurizer's MSA pairing fill, removing a per-row Python loop ([ba3f6cf](https://github.com/Novel-Therapeutics/boltz-community/commit/ba3f6cf))
 - `process_atom_features` pre-allocates its arrays and fills `atom_to_token` per token, not per atom ([ba3f6cf](https://github.com/Novel-Therapeutics/boltz-community/commit/ba3f6cf))
+- Skipped the redundant CCD archive download when the extracted `mols/` directory already exists ([#633](https://github.com/jwohlwend/boltz/issues/633))
+- Set the `--preprocessing-threads` default from the CPUs available to the process to avoid CPU overcommit ([#564](https://github.com/jwohlwend/boltz/issues/564))
+- Batched affinity diffusion with `--max_parallel_samples` capped at `--diffusion_samples_affinity`, replacing one sample per pass and yielding a reported roughly 5× speedup ([5103619](https://github.com/Novel-Therapeutics/boltz-community/commit/5103619))
 
 **Tests & CI:**
 - Fixed layer test fixtures leaking PyTorch gradient state into later tests ([#45](https://github.com/Novel-Therapeutics/boltz-community/pull/45))
-- The final PR #57 head (`10aef951`) passed 1,030 CPU tests and 9 subtests in each of three Python/PyTorch combinations, with 4 skipped and 67 deselected per job. ([PR #57 CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/49805257693))
-- An earlier native inference snapshot passed 846 CPU tests and 9 subtests in each of three Python/PyTorch combinations, plus 11 T4 smoke and regression tests. The separately recorded Blackwell checks cover the experimental engine's pinned stack. ([Historical CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830835), [historical GPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830842))
-- GitHub Actions CI with CPU runners (every push/PR) and GPU T4 runners (push to main)
+- **1,092 tests passed** on main commit [`0300390`](https://github.com/Novel-Therapeutics/boltz-community/commit/0300390870e48cf590b0d74ba1fe4fd91c8160dc) across the [CPU](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/50656619052) and [GPU](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/50656619144) test suites.
+- Historical native tests include [PR #57 CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/49805257693) on `10aef951` and an earlier snapshot's [historical CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830835) and [historical GPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830842). Separately recorded Blackwell checks cover the experimental engine's pinned stack.
+- GitHub Actions runs CPU tests on pushes to main and pull requests targeting main, and GPU tests on T4 runners on pushes to main
 
 ## Contributors
 
@@ -121,7 +145,8 @@ boltz-community builds on [Boltz](https://github.com/jwohlwend/boltz) by Jeremy 
 
 Thanks to everyone whose code, upstream PRs or reports are in this fork:
 
-- [Ryan Ho (@ryanhohoho)](https://github.com/ryanhohoho) contributed the original per-input RNG proposal and RNG-state capture and restore regression that record-v1 adapts. He reported MPS and Windows CUDA invariance checks for `record-v1` and investigated guided numerical drift and deterministic controls on a Windows RTX 3070 Ti. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [author's report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#issuecomment-7650708989))
+- [Ryan Ho (@ryanhohoho)](https://github.com/ryanhohoho) contributed the original per-input RNG proposal and RNG-state capture and restore regression that record-v1 adapts. He reported MPS and Windows CUDA invariance checks for `record-v1` and investigated guided numerical drift and deterministic controls on a Windows RTX 3070 Ti. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [author's report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#issuecomment-7650708989)) He also contributed the original implementation of multi-sample support for batched Boltz-2 structure inference, now on main after v2.15.3 (unreleased) ([#60](https://github.com/Novel-Therapeutics/boltz-community/pull/60)).
+- [@ss1738](https://github.com/ss1738) contributed the chiral restraint orientation correction for three-coordinate sulfur and phosphorus centers ([#59](https://github.com/Novel-Therapeutics/boltz-community/pull/59)).
 - [@zuhalsicim](https://github.com/zuhalsicim) contributed the [upstream pocket and contact constraint validation](https://github.com/jwohlwend/boltz/pull/758) adapted in this fork.
 - [@strawberryHunter](https://github.com/strawberryHunter): MSA deletion-feature correction
 - [@Kulraj69](https://github.com/Kulraj69): CSV MSA sequence parsing
