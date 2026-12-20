@@ -670,3 +670,102 @@ def test_nonfinite_ipsae_ligand_aborts_before_writer(
     state = root / ".boltz-record-v1"
     assert not list((state / "receipts/structure").glob("*.json"))
     assert not list((state / "stages").glob("structure-*/ready.json"))
+
+
+@pytest.mark.parametrize("native_run", [("boltz2", 2, False)], indirect=True)
+def test_record_v1_confidence_oom_leaves_failed_stage_and_completes_sibling(
+    native_run, monkeypatch
+):
+    from boltz.model.modules import confidencev2
+
+    run, _, loads, calls, root = native_run
+    original = confidencev2.compute_ptms
+
+    def fail_first_record(*args, **kwargs):
+        if calls[-1] == ("structure", "case0"):
+            raise RuntimeError("CPU out of memory: synthetic pTM")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(confidencev2, "compute_ptms", fail_first_record)
+    result = run()
+    assert result.exit_code == 1, result.output
+    warning = (
+        "| WARNING: ran out of memory, skipping batch: CPU out of memory: synthetic pTM"
+    )
+    assert warning in result.output.splitlines()
+    assert "case0: structure prediction failed" in result.output
+    assert loads == ["structure", "affinity"]
+    assert calls == [
+        ("structure", "case0"),
+        ("structure", "case1"),
+        ("affinity", "case1"),
+    ]
+    state = root / ".boltz-record-v1"
+    assert not (root / "predictions/case0").exists()
+    assert not (state / "receipts/structure/case0.json").exists()
+    assert (state / "receipts/structure/case1.json").is_file()
+    assert (root / "predictions/case1/confidence_case1_model_0.json").is_file()
+    (marker,) = (state / "stages").glob("structure-*/case0-*/ready.json")
+    stage = json.loads(marker.read_text())
+    assert stage["outcome"] == "failed"
+    assert not stage["artifacts"]
+
+
+@pytest.mark.parametrize("native_run", [("boltz2", 3, False)], indirect=True)
+def test_strict_confidence_error_aborts_with_successful_stage_intact(
+    native_run, deterministic_off, monkeypatch
+):
+    from boltz.model.modules import confidencev2
+    from boltz.prediction.provenance import key
+
+    run, _, loads, calls, root = native_run
+    original = confidencev2.compute_frame_pred
+    failure = RuntimeError("synthetic strict frame error")
+
+    def fail_second_record(*args, **kwargs):
+        if calls[-1] == ("structure", "case1"):
+            raise failure
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(confidencev2, "compute_frame_pred", fail_second_record)
+    result = run((*STRICT_ARGS, "--write_ipsae"))
+    assert result.exit_code == 1
+    assert result.exception is failure
+    assert loads == ["structure"]
+    assert calls == [("structure", "case0"), ("structure", "case1")]
+    state = root / ".boltz-record-v1"
+    assert not list((root / "predictions").glob("*/confidence_*.json"))
+    assert not list((state / "receipts/structure").glob("*.json"))
+    (marker,) = (state / "stages").glob("structure-*/*/ready.json")
+    stage = json.loads(marker.read_text())
+    assert stage["outcome"] == "complete"
+    assert "predictions/case0/confidence_case0_model_0.json" in stage["artifacts"]
+    assert stage["request"]["scientific_identity"] == "strict-runtime-v2"
+    assert stage["execution_proof_sha256"] == key(stage["audit"]["execution"])
+
+
+@pytest.mark.parametrize("native_run", [("boltz2", 1, False)], indirect=True)
+def test_affinity_confidence_error_preserves_published_structure(native_run, monkeypatch):
+    from boltz.model.modules import confidencev2
+
+    run, _, loads, calls, root = native_run
+    original = confidencev2.compute_ptms
+    failure = ValueError("synthetic affinity pTM error")
+
+    def fail_affinity(*args, **kwargs):
+        if calls[-1][0] == "affinity":
+            raise failure
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(confidencev2, "compute_ptms", fail_affinity)
+    result = run()
+    assert result.exit_code == 1
+    assert result.exception is failure
+    assert loads == ["structure", "affinity"]
+    assert calls == [("structure", "case0"), ("affinity", "case0")]
+    state = root / ".boltz-record-v1"
+    assert (state / "receipts/structure/case0.json").is_file()
+    assert (root / "predictions/case0/confidence_case0_model_0.json").is_file()
+    assert not (root / "predictions/case0/affinity_case0.json").exists()
+    assert not list((state / "stages").glob("affinity-*/*/ready.json"))
+    assert not list((state / "receipts/affinity").glob("*.json"))

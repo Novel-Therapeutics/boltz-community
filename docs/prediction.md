@@ -726,15 +726,36 @@ N[C@@H](Cc1ccc(O)cc1)C(=O)O
 
 ## Troubleshooting
 
-If any input fails during structure or affinity prediction (including a caught
-out-of-memory error), `boltz predict` exits nonzero after the current prediction
-phase. Successful outputs from that phase are kept. Failed batches count every
+In legacy mode, a batch reported as failed during structure or affinity
+prediction makes `boltz predict` exit nonzero after the current phase.
+Successful outputs from that phase are kept. Failed batches count every
 record, and failures are summed across distributed workers, including workers
-without local failures. A failed structure phase stops before affinity prediction.
+without local failures. A failed legacy structure phase stops before affinity prediction.
 Missing required `pre_affinity_*.npz` inputs also cause a nonzero exit before
 affinity loading; existing affinity results are still skipped unless `--override`
 is set. A fully successful run, including one that skips completed predictions,
 exits zero.
+
+When the Boltz-2 confidence head raises an error while constructing frames or
+computing pTM, prediction preserves the original diagnostic. This also applies
+during affinity prediction when that phase runs the confidence head. A caught
+out-of-memory error prints the original message and skips the entire batch,
+including all samples. Later batches in the phase can still finish. With
+`record-v1` or `strict-v1`, the out-of-memory batch contains one record and is
+staged as failed. Other exceptions abort the invocation immediately, before
+ranking or writing the affected batch. Previously written output remains
+available. An interrupted record may have no failure receipt, and earlier
+ready stages may still be awaiting publication.
+
+Before rerunning an interrupted invocation, reconcile its receipts and artifacts.
+A deterministic error can recur on the same input after repeating its structure
+calculation and can again prevent later inputs from running. With the legacy
+skip policy, a pre-existing output directory can cause an input to be skipped
+even if it contains only partial results from a past run.
+
+During training the Boltz-2 confidence head also propagates frame and pTM
+errors. Validation retains its existing out-of-memory handling and propagates
+other errors from the head.
 
  - Denoiser conditioning caching is opt-in: set `BOLTZ_DENOISER_CACHE=on` to enable it, or `off` to disable it (the default). Boolean aliases `true/false` and `1/0` are accepted. Invalid values are rejected at prediction startup on both CPU and GPU. See [denoiser caching](denoiser-cache.md) for scope and memory limits.
  - If the FlashPairformer kernels from `opt_core` misbehave, set `BOLTZ_FLASHPAIRFORMER=off` to go back to the `cuequivariance` kernels while keeping them enabled.
