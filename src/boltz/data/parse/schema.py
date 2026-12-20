@@ -1049,15 +1049,54 @@ def parse_polymer(
 
 
 def token_spec_to_ids(
-    chain_name, residue_index_or_atom_name, chain_to_idx, atom_idx_map, chains
-):
-    if chains[chain_name].type == const.chain_type_ids["NONPOLYMER"]:
-        # Non-polymer chains are indexed by atom name
-        _, _, atom_idx = atom_idx_map[(chain_name, 0, residue_index_or_atom_name)]
-        return (chain_to_idx[chain_name], atom_idx)
-    else:
-        # Polymer chains are indexed by residue index
-        return chain_to_idx[chain_name], residue_index_or_atom_name - 1
+    chain_name: str,
+    residue_index_or_atom_name: int | np.integer | str,
+    chain_to_idx: Mapping[str, int],
+    atom_idx_map: Mapping[tuple[str, int, str], tuple[int, int, int]],
+    chains: Mapping[str, ParsedChain],
+) -> tuple[int, int]:
+    """Resolve a constraint endpoint to a chain and a zero-based index.
+
+    Polymer specs use a 1-based residue index. Non-polymer specs use an atom
+    name and resolve to an index in the structure's atom array.
+    """
+    try:
+        chain = chains[chain_name]
+    except (KeyError, TypeError):
+        msg = f"Chain {chain_name!r} not found in the input!"
+        raise ValueError(msg) from None
+
+    if chain.type == const.chain_type_ids["NONPOLYMER"]:
+        key = (chain_name, 0, residue_index_or_atom_name)
+        try:
+            _, _, atom_idx = atom_idx_map[key]
+        except (KeyError, TypeError):
+            msg = (
+                f"Atom {residue_index_or_atom_name!r} not found in "
+                f"non-polymer chain {chain_name!r}!"
+            )
+            raise ValueError(msg) from None
+        return chain_to_idx[chain_name], atom_idx
+
+    if not isinstance(residue_index_or_atom_name, (int, np.integer)) or isinstance(
+        residue_index_or_atom_name, (bool, np.timedelta64)
+    ):
+        msg = (
+            f"Invalid residue index {residue_index_or_atom_name!r} for polymer "
+            f"chain {chain_name!r}: expected a 1-based integer index!"
+        )
+        raise TypeError(msg)
+
+    residue_index = int(residue_index_or_atom_name)
+    num_residues = len(chain.residues)
+    if not 1 <= residue_index <= num_residues:
+        msg = (
+            f"Residue index {residue_index} is out of range for chain "
+            f"{chain_name!r} (length {num_residues}; expected 1..{num_residues})!"
+        )
+        raise ValueError(msg)
+
+    return chain_to_idx[chain_name], residue_index - 1
 
 
 def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
@@ -1692,8 +1731,12 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
                 msg = "Max distance != 6.0 is not supported in Boltz-1!"
                 raise ValueError(msg)
 
-            binder = constraint["pocket"]["binder"]
-            binder = chain_to_idx[binder]
+            binder_name = constraint["pocket"]["binder"]
+            try:
+                binder = chain_to_idx[binder_name]
+            except (KeyError, TypeError):
+                msg = f"Pocket binder {binder_name!r} is not a chain in the input!"
+                raise ValueError(msg) from None
 
             contacts = []
             for chain_name, residue_index_or_atom_name in constraint["pocket"][

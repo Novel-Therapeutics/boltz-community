@@ -270,6 +270,8 @@ The `cyclic` flag indicates whether a polymer chain (not ligands) is cyclic, joi
 
 * The `contact` constraint specifies a contact between two residues or atoms, where `token1` and `token2` are the identifiers of the residues or atoms (in the format `[CHAIN_ID, RES_IDX/ATOM_NAME]`). `max_distance` specifies the maximum distance (in Angstrom, supported between 4A and 20A with 6A as default) between any pair of atoms in the two elements. If `force` is set to true, a potential will be used to enforce the contact constraint. 
 
+For native YAML inputs, `pocket` contacts and `contact` endpoints on protein, DNA and RNA chains must use integers from 1 through the number of residues in the named chain. A modified residue occupies one position. For ligands, use an existing atom name. Every referenced chain, including a pocket binder, must be declared in the input. Boltz rejects an input with an invalid reference even when `force` is false. By default this stops preprocessing. With `--skip_bad_inputs`, Boltz reports the error and skips that input.
+
 ### Templates
 `templates` is optional and allows specification of structural templates for protein chains. At minimum, provide the path to a CIF or PDB file.
 
