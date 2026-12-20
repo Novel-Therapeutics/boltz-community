@@ -127,7 +127,7 @@ properties:
 """
     with tempfile.TemporaryDirectory() as tmpdir:
         result, pred_dir = _run_boltz_predict(
-            input_yaml, "test_affinity.yaml", tmpdir,
+            input_yaml, "test_affinity.yaml", tmpdir, extra_args=["--write_ipsae"],
         )
 
         assert result.returncode == 0, (

@@ -79,6 +79,8 @@ Community-maintained fork of [Boltz](https://github.com/jwohlwend/boltz) with bu
 - Fixed mmCIF output of `cyclic: true` polymers missing the ring-closing bond ([#710](https://github.com/jwohlwend/boltz/issues/710), thanks to [@TSC2412](https://github.com/TSC2412))
 
 **Improvements:**
+- Native `boltz predict` supports opt-in per-input RNG isolation across folder order and loader workers with `--seed_policy record-v1`, an explicit `--seed`, and `--batch_size 1`. Native prediction defaults to `legacy`, and experimental `boltz2-opt` retains its existing seed behavior. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [prediction guide](docs/prediction.md#reproducible-individual-inputs))
+- Native predictions can opt into the strict numerical recipe with `--numerical_policy strict-v1` on CPU or single-device Linux CUDA. Strict receipts use the `strict-runtime-v2` identity and a separate execution audit. Use a fresh result directory with historical strict results. On the tested Linux RTX PRO 6000 Blackwell runtime, the PR #57 source passed all 12 strict exact comparisons and both completed-result reuse checks. ([prediction guide](docs/prediction.md#strict-numerical-policy), [qualification report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#validation-only-amendment--final-qualification-passed))
 - Fixed training mmCIF records and added `--msa-dir` to link existing processed protein MSAs ([#38](https://github.com/Novel-Therapeutics/boltz-community/pull/38))
 - `boltz predict` now exits nonzero if any prediction fails and preserves successful outputs ([#39](https://github.com/Novel-Therapeutics/boltz-community/pull/39))
 - Added `chain_ids` to confidence JSON to map score indices to original input chain labels ([#41](https://github.com/Novel-Therapeutics/boltz-community/pull/41))
@@ -109,7 +111,8 @@ Community-maintained fork of [Boltz](https://github.com/jwohlwend/boltz) with bu
 
 **Tests & CI:**
 - Fixed layer test fixtures leaking PyTorch gradient state into later tests ([#45](https://github.com/Novel-Therapeutics/boltz-community/pull/45))
-- The validated code snapshot passes 846 CPU tests and 9 subtests in each of three Python/PyTorch combinations, plus 11 T4 smoke and regression tests ([CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830835), [GPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830842)). These jobs cover native inference; the separately recorded Blackwell checks cover the experimental engine's pinned stack.
+- The final PR #57 head (`10aef951`) passed 1,030 CPU tests and 9 subtests in each of three Python/PyTorch combinations, with 4 skipped and 67 deselected per job. ([PR #57 CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/49805257693))
+- An earlier native inference snapshot passed 846 CPU tests and 9 subtests in each of three Python/PyTorch combinations, plus 11 T4 smoke and regression tests. The separately recorded Blackwell checks cover the experimental engine's pinned stack. ([Historical CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830835), [historical GPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830842))
 - GitHub Actions CI with CPU runners (every push/PR) and GPU T4 runners (push to main)
 
 ## Contributors
@@ -118,6 +121,8 @@ boltz-community builds on [Boltz](https://github.com/jwohlwend/boltz) by Jeremy 
 
 Thanks to everyone whose code, upstream PRs or reports are in this fork:
 
+- [Ryan Ho (@ryanhohoho)](https://github.com/ryanhohoho) contributed the original per-input RNG proposal and RNG-state capture and restore regression that record-v1 adapts. He reported MPS and Windows CUDA invariance checks for `record-v1` and investigated guided numerical drift and deterministic controls on a Windows RTX 3070 Ti. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [author's report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#issuecomment-7650708989))
+- [@zuhalsicim](https://github.com/zuhalsicim) contributed the [upstream pocket and contact constraint validation](https://github.com/jwohlwend/boltz/pull/758) adapted in this fork.
 - [@strawberryHunter](https://github.com/strawberryHunter): MSA deletion-feature correction
 - [@Kulraj69](https://github.com/Kulraj69): CSV MSA sequence parsing
 - [@shnksi](https://github.com/shnksi): mmCIF/PDB interface computation fix

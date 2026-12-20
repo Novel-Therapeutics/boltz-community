@@ -202,7 +202,9 @@ def convert_atom_name(name: str) -> tuple[int, int, int, int]:
     return tuple(name)
 
 
-def compute_3d_conformer(mol: Mol, version: str = "v3") -> bool:
+def compute_3d_conformer(
+    mol: Mol, version: str = "v3", *, embedding_seed: Optional[int] = None
+) -> bool:
     """Generate 3D coordinates using EKTDG method.
 
     Taken from `pdbeccdutils.core.component.Component`.
@@ -228,6 +230,10 @@ def compute_3d_conformer(mol: Mol, version: str = "v3") -> bool:
         options = AllChem.ETKDGv2()
 
     options.clearConfs = False
+    if embedding_seed is not None:
+        if not 0 <= embedding_seed < 2**31:
+            raise ValueError("Embedding seed must be a nonnegative int32")
+        options.randomSeed = embedding_seed
     conf_id = -1
 
     try:
@@ -442,6 +448,15 @@ def compute_chiral_atom_constraints(mol, idx_map):
             mol, includeUnassigned=False
         ):
             center = mol.GetAtomWithIdx(center_idx)
+            if (
+                orientation in ("R", "S")
+                and center.GetTotalDegree() == 3
+                and (center.GetAtomicNum(), center.GetFormalCharge())
+                in {(16, 0), (16, 1), (15, 0)}
+            ):
+                # Three-coordinate S (sulfoxide, sulfonium) or P (phosphine): the
+                # legacy code is the mirror image of what the _CIPRank order implies.
+                orientation = "S" if orientation == "R" else "R"
             neighbors = [
                 (neighbor.GetIdx(), int(neighbor.GetProp("_CIPRank")))
                 for neighbor in center.GetNeighbors()
@@ -1034,15 +1049,54 @@ def parse_polymer(
 
 
 def token_spec_to_ids(
-    chain_name, residue_index_or_atom_name, chain_to_idx, atom_idx_map, chains
-):
-    if chains[chain_name].type == const.chain_type_ids["NONPOLYMER"]:
-        # Non-polymer chains are indexed by atom name
-        _, _, atom_idx = atom_idx_map[(chain_name, 0, residue_index_or_atom_name)]
-        return (chain_to_idx[chain_name], atom_idx)
-    else:
-        # Polymer chains are indexed by residue index
-        return chain_to_idx[chain_name], residue_index_or_atom_name - 1
+    chain_name: str,
+    residue_index_or_atom_name: int | np.integer | str,
+    chain_to_idx: Mapping[str, int],
+    atom_idx_map: Mapping[tuple[str, int, str], tuple[int, int, int]],
+    chains: Mapping[str, ParsedChain],
+) -> tuple[int, int]:
+    """Resolve a constraint endpoint to a chain and a zero-based index.
+
+    Polymer specs use a 1-based residue index. Non-polymer specs use an atom
+    name and resolve to an index in the structure's atom array.
+    """
+    try:
+        chain = chains[chain_name]
+    except (KeyError, TypeError):
+        msg = f"Chain {chain_name!r} not found in the input!"
+        raise ValueError(msg) from None
+
+    if chain.type == const.chain_type_ids["NONPOLYMER"]:
+        key = (chain_name, 0, residue_index_or_atom_name)
+        try:
+            _, _, atom_idx = atom_idx_map[key]
+        except (KeyError, TypeError):
+            msg = (
+                f"Atom {residue_index_or_atom_name!r} not found in "
+                f"non-polymer chain {chain_name!r}!"
+            )
+            raise ValueError(msg) from None
+        return chain_to_idx[chain_name], atom_idx
+
+    if not isinstance(residue_index_or_atom_name, (int, np.integer)) or isinstance(
+        residue_index_or_atom_name, (bool, np.timedelta64)
+    ):
+        msg = (
+            f"Invalid residue index {residue_index_or_atom_name!r} for polymer "
+            f"chain {chain_name!r}: expected a 1-based integer index!"
+        )
+        raise TypeError(msg)
+
+    residue_index = int(residue_index_or_atom_name)
+    num_residues = len(chain.residues)
+    if not 1 <= residue_index <= num_residues:
+        msg = (
+            f"Residue index {residue_index} is out of range for chain "
+            f"{chain_name!r} (length {num_residues}; expected 1..{num_residues})!"
+        )
+        raise ValueError(msg)
+
+    return chain_to_idx[chain_name], residue_index - 1
 
 
 def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
@@ -1051,6 +1105,9 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
     ccd: Mapping[str, Mol],
     mol_dir: Optional[Path] = None,
     boltz_2: bool = False,
+    *,
+    embedding_seed: Optional[int] = None,
+    ordered_template_candidates: bool = False,
 ) -> Target:
     """Parse a Boltz input yaml / json.
 
@@ -1102,6 +1159,8 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
         Path to the directory containing the molecules.
     boltz2: bool
         Whether to parse the input for Boltz2.
+    ordered_template_candidates : bool
+        Enumerate omitted template candidates in parsed query and file chain order.
 
     Returns
     -------
@@ -1374,7 +1433,7 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
                     raise ValueError(msg)
                 atom.SetProp("name", atom_name)
 
-            success = compute_3d_conformer(mol)
+            success = compute_3d_conformer(mol, embedding_seed=embedding_seed)
             if not success:
                 msg = f"Failed to compute 3D conformer for {seq}"
                 raise ValueError(msg)
@@ -1672,8 +1731,12 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
                 msg = "Max distance != 6.0 is not supported in Boltz-1!"
                 raise ValueError(msg)
 
-            binder = constraint["pocket"]["binder"]
-            binder = chain_to_idx[binder]
+            binder_name = constraint["pocket"]["binder"]
+            try:
+                binder = chain_to_idx[binder_name]
+            except (KeyError, TypeError):
+                msg = f"Pocket binder {binder_name!r} is not a chain in the input!"
+                raise ValueError(msg) from None
 
             contacts = []
             for chain_name, residue_index_or_atom_name in constraint["pocket"][
@@ -1784,7 +1847,11 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
 
         # Get relevant chains ids
         if chain_ids is None:
-            chain_ids = list(protein_chains)
+            chain_ids = (
+                [name for name in chains if name in protein_chains]
+                if ordered_template_candidates
+                else list(protein_chains)
+            )
 
         for chain_id in chain_ids:
             if chain_id not in protein_chains:
@@ -1817,7 +1884,14 @@ def parse_boltz_schema(  # noqa: C901, PLR0915, PLR0912
             if c["mol_type"] == const.chain_type_ids["PROTEIN"]
         }
         if template_chain_ids is None:
-            template_chain_ids = list(template_proteins)
+            if ordered_template_candidates:
+                template_chain_ids = [
+                    str(chain["name"])
+                    for chain in parsed_template.data.chains
+                    if chain["mol_type"] == const.chain_type_ids["PROTEIN"]
+                ]
+            else:
+                template_chain_ids = list(template_proteins)
 
         for chain_id in template_chain_ids:
             if chain_id not in template_proteins:

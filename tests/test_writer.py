@@ -1,8 +1,10 @@
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+from gemmi import cif
 
 from boltz.data import const
 from boltz.data.types import (
@@ -24,6 +26,8 @@ from boltz.data.write.writer import (
     BoltzWriter,
     _select_prediction_value,
 )
+
+from boltz.model.models.boltz2 import Boltz2
 
 
 def _make_minimal_structure_v2() -> StructureV2:
@@ -110,56 +114,82 @@ def test_select_prediction_value_serializes_nan_as_null():
     }
 
 
-def test_boltz_writer_splits_batched_predictions_by_record(tmp_path: Path):
+@pytest.mark.parametrize("samples", [1, 2])
+def test_boltz_writer_ranks_and_splits_batched_predictions(tmp_path: Path, samples):
     data_dir = tmp_path / "data"
     out_dir = tmp_path / "out"
     data_dir.mkdir()
-    out_dir.mkdir()
-
+    ids = ["record_a", "record_b"]
     structure = _make_minimal_structure_v2()
-    structure.dump(data_dir / "record_a.npz")
-    structure.dump(data_dir / "record_b.npz")
+    for record_id in ids:
+        structure.dump(data_dir / f"{record_id}.npz")
 
     writer = BoltzWriter(
         data_dir=str(data_dir),
         output_dir=str(out_dir),
         output_format="mmcif",
         boltz2=True,
+        write_embeddings=True,
     )
-
-    prediction = {
-        "exception": False,
-        "coords": torch.tensor(
+    # A falls back to pTM (including near-zero iPTM). B has nonzero iPTM
+    # in one sample, so that record uses iPTM for both samples.
+    rows = [0, 3] if samples == 1 else [0, 1, 2, 3]
+    scores = torch.tensor([0.8, 0.79, 0.98, 0.78])[rows]
+    plddt = torch.tensor([[0.1], [0.2], [0.3], [0.4]])[rows]
+    pair_metric = {0: {0: torch.tensor([0.2, 0.9, 0.8, 0.1])[rows]}}
+    output = {
+        "sample_atom_coords": torch.tensor(
             [
-                [[0.0, 0.0, 0.0]],
-                [[1.0, 0.0, 0.0]],
-                [[2.0, 0.0, 0.0]],
-                [[3.0, 0.0, 0.0]],
+                [[1.0, 0.0, 0.0], [99.0, 0.0, 0.0]],
+                [[2.0, 0.0, 0.0], [99.0, 0.0, 0.0]],
+                [[99.0, 0.0, 0.0], [3.0, 0.0, 0.0]],
+                [[99.0, 0.0, 0.0], [4.0, 0.0, 0.0]],
             ]
-        ),
-        "masks": torch.ones(2, 1, dtype=torch.bool),
-        "plddt": torch.tensor([[0.1], [0.2], [0.3], [0.4]]),
-        "pae": torch.tensor([[[1.0]], [[2.0]], [[3.0]], [[4.0]]]),
-        "pde": torch.tensor([[[10.0]], [[20.0]], [[30.0]], [[40.0]]]),
-        "confidence_score": torch.tensor([0.2, 0.9, 0.8, 0.1]),
-        "ptm": torch.tensor([0.2, 0.9, 0.8, 0.1]),
-        "iptm": torch.tensor([0.0, 0.0, 0.0, 0.0]),
-        "ligand_iptm": torch.tensor([0.0, 0.0, 0.0, 0.0]),
-        "protein_iptm": torch.tensor([0.0, 0.0, 0.0, 0.0]),
-        "complex_plddt": torch.tensor([0.2, 0.9, 0.8, 0.1]),
-        "complex_iplddt": torch.tensor([0.2, 0.9, 0.8, 0.1]),
-        "complex_pde": torch.tensor([0.2, 0.9, 0.8, 0.1]),
-        "complex_ipde": torch.tensor([0.2, 0.9, 0.8, 0.1]),
-        "pair_chains_iptm": {
-            0: {
-                0: torch.tensor([0.2, 0.9, 0.8, 0.1]),
-            }
-        },
+        )[rows],
+        "s": torch.arange(4).view(2, 1, 2),
+        "z": torch.arange(4).view(2, 1, 1, 2),
+        "plddt": plddt,
+        "pae": torch.tensor([1.0, 2.0, 3.0, 4.0])[rows].view(-1, 1, 1),
+        "pde": torch.tensor([10.0, 20.0, 30.0, 40.0])[rows].view(-1, 1, 1),
+        "ptm": torch.tensor([0.4, 0.8, 0.1, 0.8])[rows],
+        "iptm": torch.tensor([0.0, 5e-9, 0.0, 0.6])[rows],
+        "ligand_iptm": torch.zeros(2 * samples),
+        "protein_iptm": torch.zeros(2 * samples),
+        "complex_plddt": scores,
+        "complex_iplddt": scores,
+        "complex_pde": scores,
+        "complex_ipde": scores,
+        "pair_chains_iptm": pair_metric,
+        "complex_pae": scores,
+        "complex_ipae": scores,
+        "chains_pae": {0: scores},
+        "pair_chains_pae": pair_metric,
     }
     batch = {
-        "record": [_make_record("record_a"), _make_record("record_b")],
+        "record": [_make_record(record_id) for record_id in ids],
+        "atom_pad_mask": torch.tensor([[True, False], [False, True]]),
+        "token_pad_mask": torch.ones(2, 1),
     }
 
+    class FixedOutputModel:
+        predict_step = Boltz2.predict_step
+        confidence_prediction = True
+        alpha_pae = 1
+        affinity_prediction = False
+
+        def __init__(self):
+            self.predict_args = {
+                "recycling_steps": 0,
+                "sampling_steps": 2,
+                "diffusion_samples": samples,
+                "max_parallel_samples": 1,
+            }
+
+        def __call__(self, _batch, **kwargs):
+            assert kwargs["run_confidence_sequentially"]
+            return output
+
+    prediction = FixedOutputModel().predict_step(batch, batch_idx=0)
     writer.write_on_batch_end(
         trainer=None,
         pl_module=None,
@@ -170,54 +200,39 @@ def test_boltz_writer_splits_batched_predictions_by_record(tmp_path: Path):
         dataloader_idx=0,
     )
 
-    record_a_dir = out_dir / "record_a"
-    record_b_dir = out_dir / "record_b"
+    # Rank order within each record and expected confidence scores.
+    rankings = (
+        [[(0, 0.72)], [(1, 0.744)]]
+        if samples == 1
+        else [[(1, 0.792), (0, 0.72)], [(2, 0.784), (3, 0.744)]]
+    )
+    for record, (record_id, ranking) in enumerate(zip(ids, rankings, strict=True)):
+        record_dir = out_dir / record_id
+        for rank, (row, score) in enumerate(ranking):
+            suffix = f"{record_id}_model_{rank}"
+            confidence = json.loads(
+                (record_dir / f"confidence_{suffix}.json").read_text()
+            )
+            assert confidence["confidence_score"] == pytest.approx(score)
+            pair_score = pair_metric[0][0][row].item()
+            assert confidence["pair_chains_iptm"]["0"]["0"] == pytest.approx(pair_score)
+            assert confidence["pair_chains_pae"]["0"]["0"] == pytest.approx(pair_score)
 
-    assert (record_a_dir / "record_a_model_0.cif").exists()
-    assert (record_a_dir / "record_a_model_1.cif").exists()
-    assert (record_b_dir / "record_b_model_0.cif").exists()
-    assert (record_b_dir / "record_b_model_1.cif").exists()
+            block = cif.read_file(str(record_dir / f"{suffix}.cif")).sole_block()
+            assert [float(x) for x in block.find_values("_atom_site.Cartn_x")] == [
+                rows[row] + 1
+            ]
+            for field in ("plddt", "pae", "pde"):
+                with np.load(record_dir / f"{field}_{suffix}.npz") as result:
+                    np.testing.assert_array_equal(
+                        result[field], output[field][row].numpy()
+                    )
 
-    import json
-
-    with (record_a_dir / "confidence_record_a_model_0.json").open() as f:
-        conf_a_top = json.load(f)
-    with (record_a_dir / "confidence_record_a_model_1.json").open() as f:
-        conf_a_low = json.load(f)
-    with (record_b_dir / "confidence_record_b_model_0.json").open() as f:
-        conf_b_top = json.load(f)
-    with (record_b_dir / "confidence_record_b_model_1.json").open() as f:
-        conf_b_low = json.load(f)
-
-    assert conf_a_top["confidence_score"] == pytest.approx(0.9)
-    assert conf_a_low["confidence_score"] == pytest.approx(0.2)
-    assert conf_b_top["confidence_score"] == pytest.approx(0.8)
-    assert conf_b_low["confidence_score"] == pytest.approx(0.1)
-
-    np.testing.assert_array_equal(
-        np.load(record_a_dir / "plddt_record_a_model_0.npz")["plddt"],
-        prediction["plddt"][1].numpy(),
-    )
-    np.testing.assert_array_equal(
-        np.load(record_b_dir / "plddt_record_b_model_0.npz")["plddt"],
-        prediction["plddt"][2].numpy(),
-    )
-    np.testing.assert_array_equal(
-        np.load(record_a_dir / "pae_record_a_model_0.npz")["pae"],
-        prediction["pae"][1].numpy(),
-    )
-    np.testing.assert_array_equal(
-        np.load(record_b_dir / "pae_record_b_model_0.npz")["pae"],
-        prediction["pae"][2].numpy(),
-    )
-    np.testing.assert_array_equal(
-        np.load(record_a_dir / "pde_record_a_model_0.npz")["pde"],
-        prediction["pde"][1].numpy(),
-    )
-    np.testing.assert_array_equal(
-        np.load(record_b_dir / "pde_record_b_model_0.npz")["pde"],
-        prediction["pde"][2].numpy(),
-    )
+        with np.load(record_dir / f"embeddings_{record_id}.npz") as embeddings:
+            for key in ("s", "z"):
+                np.testing.assert_array_equal(
+                    embeddings[key], output[key][record].numpy()
+                )
 
 
 def test_boltz_writer_preserves_single_record_embedding_shape(tmp_path: Path):
@@ -297,8 +312,6 @@ def test_affinity_writer_uses_per_copy_output_name(tmp_path: Path):
         batch_idx=0,
         dataloader_idx=0,
     )
-
-    import json
 
     path = tmp_path / "out" / "record_a" / "affinity_record_a_L2.json"
     with path.open() as f:

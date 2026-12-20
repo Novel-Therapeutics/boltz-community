@@ -3,6 +3,7 @@ import math
 import pytest
 import torch
 
+from boltz.data import const
 from boltz.model.layers.confidence_utils import (
     compute_frame_pred,
     compute_ipsae,
@@ -408,3 +409,36 @@ def test_ipsae_multiplicity_batches_are_independent():
     for b in range(2):
         alone, _ = compute_ipsae(pae[b : b + 1], feats, multiplicity=1)
         assert together[0][1][b].item() == pytest.approx(alone[0][1].item())
+
+
+@pytest.mark.parametrize("mol", [DNA, const.chain_type_ids["RNA"]])
+def test_ipsae_long_nucleic_acid_keeps_fixed_d0_and_filters_nonfinite(mol):
+    length = 80
+    feats = _ipsae_feats(
+        [2] + [7] * length, [0] + list(range(length)), [PROTEIN] + [mol] * length,
+        [6] * (length + 1),
+    )
+    pae = torch.full((1, length + 1, length + 1), 20.0)
+    pae[0, 0, 1:] = 10.0
+    pae[0, 0, 1:4] = torch.tensor([float("-inf"), float("inf"), float("nan")])
+    _, directional = compute_ipsae(pae, feats, multiplicity=1)
+    assert directional[2][7].item() == pytest.approx(1 / 26)
+    assert directional[7][2].item() == 0
+
+
+@pytest.mark.parametrize("element", [6, 30])
+def test_ipsae_requires_finite_pae_to_score_ligands_and_ions(element):
+    feats = _ipsae_feats([0, 1], [0, 0], [PROTEIN, NONPOLYMER], [6, element])
+    pae = torch.tensor([[[0.0, 12.0], [2.0, 0.0]]])
+    final, direction = compute_ipsae(pae, feats, multiplicity=1)
+    assert final[0][1].item() == pytest.approx(1 / 37)
+    if element == 6:
+        assert direction[1][0].item() == pytest.approx(0.5)
+    else:
+        assert direction[1][0].isnan()
+    pae[0, 0, 1] = float("inf")
+    with pytest.raises(ValueError, match="Nonfinite ligand/ion PAE"):
+        compute_ipsae(pae, feats, multiplicity=1)
+    frames = torch.tensor([[False, True]])
+    final, _ = compute_ipsae(pae, feats, multiplicity=1, frame_mask=frames)
+    assert final[0][1].isnan()

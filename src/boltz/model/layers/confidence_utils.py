@@ -320,8 +320,11 @@ def _ipsae_direction(pae, aligned, frames, scored, unit, scored_type, pae_cutoff
         return torch.nan
     block = pae[rows][:, scored]
     if scored_type in ("prot", "nuc"):
-        passed = block <= pae_cutoff
+        passed = torch.isfinite(block) & (block <= pae_cutoff)
     else:
+        if not torch.isfinite(block).all():
+            msg = "Nonfinite ligand/ion PAE: cannot score the whole molecule"
+            raise ValueError(msg)
         passed = torch.ones_like(block, dtype=torch.bool)
     n_units = int(unit.max()) + 1
     hits = torch.zeros(len(rows), n_units, dtype=block.dtype)
@@ -350,7 +353,8 @@ def compute_ipsae(pae, feats, multiplicity, frame_mask=None, pae_cutoff=IPSAE_PA
     every valid frame of the aligned molecule, the scored molecule's units give
     a mean of 1 / (1 + (PAE / d0)^2), and the direction takes the best frame.
     Protein residues and nucleotides count when PAE <= ``pae_cutoff``. Ligand
-    atoms and ions always count. d0 is 1.24 (n0 - 15)^(1/3) - 1.8 with a 2 A
+    atoms and ions always count. Nonfinite polymer PAE is excluded, and
+    nonfinite PAE for a scored ligand or ion raises ValueError. d0 is 1.24 (n0 - 15)^(1/3) - 1.8 with a 2 A
     floor for a scored protein, and 2 A otherwise. A residue tokenized per atom
     counts once, through the mean of its passing atoms. Ions have no frame.
 

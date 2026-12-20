@@ -427,6 +427,38 @@ def test_particle_resampling_guidance_and_alignment_parity(monkeypatch, device):
     assert seen[0].hits > 0 and seen[0].closed
 
 
+@pytest.mark.parametrize("cap", [1, 4, 9])
+def test_record_scope_replays_real_fk_resampling_and_uneven_chunks(monkeypatch, cap):
+    """A complete sampling scope owns FK multinomial, guidance and step noise."""
+    from boltz.model.modules import diffusionv2
+    from boltz.prediction.seeding import configuration, rng_scope
+
+    class Potential:
+        def compute_parameters(self, t):
+            return dict(resampling_weight=1.0, guidance_weight=0.1, guidance_interval=1)
+
+        def compute(self, coords, feats, params):
+            return coords.square().sum(dim=(-1, -2))
+
+        def compute_gradient(self, coords, feats, params):
+            return coords * .01
+
+    sampler, mask, kwargs = _case("cpu")
+    sampler.alignment_reverse_diff = True
+    sampler.gamma_min = 0
+    monkeypatch.setattr(diffusionv2, "get_potentials", lambda *args, **kw: [Potential()])
+    settings = dict(fk_steering=True, num_particles=2, fk_lambda=.1,
+                    physical_guidance_update=True, contact_guidance_update=True)
+    outputs = []
+    with torch.inference_mode():
+        for _ in range(2):
+            torch.rand(37)
+            with rng_scope(configuration(95, 1), device="cpu"):
+                outputs.append(sampler.sample(mask, multiplicity=3, max_parallel_samples=cap,
+                                              steering_args=settings, **kwargs)["sample_atom_coords"])
+    assert torch.equal(outputs[0], outputs[1])
+
+
 @pytest.mark.parametrize(
     "training,grad,compiled,amp,dtype,expected",
     [

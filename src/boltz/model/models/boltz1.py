@@ -35,6 +35,7 @@ from boltz.model.modules.trunk import (
 )
 from boltz.model.modules.utils import ExponentialMovingAverage
 from boltz.model.optim.scheduler import AlphaFoldLRScheduler
+from boltz.prediction.seeding import record_prediction
 
 
 class Boltz1(LightningModule):
@@ -278,6 +279,8 @@ class Boltz1(LightningModule):
         diffusion_samples: int = 1,
         max_parallel_samples: Optional[int] = None,
         run_confidence_sequentially: bool = False,
+        *,
+        write_ipsae: bool = False,
     ) -> dict[str, Tensor]:
         dict_out = {}
 
@@ -394,6 +397,7 @@ class Boltz1(LightningModule):
                     multiplicity=diffusion_samples,
                     run_sequentially=run_confidence_sequentially,
                     use_kernels=self.use_kernels,
+                    **({"write_ipsae": True} if write_ipsae else {}),
                 )
             )
         if self.confidence_prediction and self.confidence_module.use_s_diffusion:
@@ -1163,6 +1167,7 @@ class Boltz1(LightningModule):
         )
         self.best_rmsd.reset()
 
+    @record_prediction
     def predict_step(self, batch: Any, batch_idx: int, dataloader_idx: int = 0) -> Any:
         try:
             out = self(
@@ -1172,6 +1177,7 @@ class Boltz1(LightningModule):
                 diffusion_samples=self.predict_args["diffusion_samples"],
                 max_parallel_samples=self.predict_args["diffusion_samples"],
                 run_confidence_sequentially=True,
+                **({"write_ipsae": True} if self.predict_args.get("write_ipsae") else {}),
             )
             pred_dict = {"exception": False}
             pred_dict["masks"] = batch["atom_pad_mask"]
@@ -1203,8 +1209,6 @@ class Boltz1(LightningModule):
                     "complex_ipae_unweighted",
                     "chains_pae_unweighted",
                     "pair_chains_pae_unweighted",
-                    "pair_chains_ipsae",
-                    "pair_chains_ipsae_directional",
                     "complex_plddt",
                     "complex_iplddt",
                     "complex_pde",
@@ -1212,6 +1216,9 @@ class Boltz1(LightningModule):
                     "plddt",
                 ]:
                     pred_dict[key] = out[key]
+                if "pair_chains_ipsae" in out:
+                    for key in ("pair_chains_ipsae", "pair_chains_ipsae_directional"):
+                        pred_dict[key] = out[key]
             if self.predict_args.get("write_full_pae", True):
                 pred_dict["pae"] = out["pae"]
             if self.predict_args.get("write_full_pde", False):

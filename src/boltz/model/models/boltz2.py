@@ -39,6 +39,7 @@ from boltz.model.modules.trunkv2 import (
     TemplateModule,
     TemplateV2Module,
 )
+from boltz.prediction.seeding import record_prediction
 from boltz.model.optim.ema import EMA
 from boltz.model.optim.scheduler import AlphaFoldLRScheduler
 
@@ -421,6 +422,8 @@ class Boltz2(LightningModule):
         diffusion_samples: int = 1,
         max_parallel_samples: Optional[int] = None,
         run_confidence_sequentially: bool = False,
+        *,
+        write_ipsae: bool = False,
     ) -> dict[str, Tensor]:
         with torch.set_grad_enabled(
             self.training and self.structure_prediction_training
@@ -631,6 +634,7 @@ class Boltz2(LightningModule):
                     multiplicity=diffusion_samples,
                     run_sequentially=run_confidence_sequentially,
                     use_kernels=self.use_kernels,
+                    **({"write_ipsae": True} if write_ipsae else {}),
                 )
             )
 
@@ -1098,6 +1102,7 @@ class Boltz2(LightningModule):
                 # This will aggregate, compute and log all metrics
                 validator.on_epoch_end(model=self)
 
+    @record_prediction
     def predict_step(self, batch: Any, batch_idx: int, dataloader_idx: int = 0) -> dict:
         try:
             out = self(
@@ -1107,6 +1112,7 @@ class Boltz2(LightningModule):
                 diffusion_samples=self.predict_args["diffusion_samples"],
                 max_parallel_samples=self.predict_args["max_parallel_samples"],
                 run_confidence_sequentially=True,
+                **({"write_ipsae": True} if self.predict_args.get("write_ipsae") else {}),
             )
             pred_dict = {"exception": False}
             if "keys_dict_batch" in self.predict_args:
@@ -1127,15 +1133,25 @@ class Boltz2(LightningModule):
                 if self.predict_args.get("write_full_pde", True):
                     pred_dict["pde"] = out["pde"]
                 pred_dict["plddt"] = out["plddt"]
-                pred_dict["confidence_score"] = (
-                    4 * out["complex_plddt"]
-                    + (
-                        out["iptm"]
-                        if not torch.allclose(
-                            out["iptm"], torch.zeros_like(out["iptm"])
-                        )
-                        else out["ptm"]
+                iptm = out["iptm"]
+                batch_size = batch["atom_pad_mask"].shape[0]
+                if batch_size == 1:
+                    ranking_tm = (
+                        out["ptm"]
+                        if torch.allclose(iptm, torch.zeros_like(iptm))
+                        else iptm
                     )
+                else:
+                    # Use pTM only when every sample of this record has zero iPTM.
+                    iptm_by_record = iptm.reshape(batch_size, -1)
+                    use_ptm = torch.isclose(
+                        iptm_by_record, torch.zeros_like(iptm_by_record)
+                    ).all(dim=1, keepdim=True)
+                    ranking_tm = torch.where(
+                        use_ptm, out["ptm"].reshape_as(iptm_by_record), iptm_by_record
+                    ).reshape_as(iptm)
+                pred_dict["confidence_score"] = (
+                    4 * out["complex_plddt"] + ranking_tm
                 ) / 5
 
                 pred_dict["complex_plddt"] = out["complex_plddt"]

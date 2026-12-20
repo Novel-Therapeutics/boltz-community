@@ -7,7 +7,180 @@ Once `boltz` is installed, you can run predictions with:
 * `<INPUT_PATH>` can be either a single .yaml or .fasta file (YAML is preferred; FASTA is deprecated), or a directory, in which case predictions will be run on all `.yaml` and `.fasta` files inside.
 * If you include `--use_msa_server`, the MSA will be generated automatically via the mmseqs2 server. Without this flag, you must provide a pre-computed MSA.
 * If you include `--use_potentials`, Boltz will apply inference-time potentials to improve the physical plausibility of the predicted poses.
-* Without the `--override` options, Boltz will try to use the cached preprocessed files and existing predictions, if any are present in your output directory (name of your input by default). Add the `--override` flag to run the prediction from scratch, e.g. if you change some parameters or complex details without changing the output directory.
+* With the default `legacy` seed policy, Boltz tries to use cached preprocessed files and existing predictions. `--override` replaces predictions; use a fresh directory when changing inputs or preparation settings.
+
+## Reproducible individual inputs
+
+Native Boltz-1 and Boltz-2 support an opt-in policy:
+
+```sh
+boltz predict inputs/ --seed 123 --seed_policy record-v1 --batch_size 1
+```
+
+`record-v1` gives each input the same scoped feature and model RNG streams
+alone or in a folder, under a different outer filename, in a different folder
+order, with zero or multiple loader workers, and on subsequent prediction
+calls. Boltz-2 affinity has a separate stream. The policy requires an explicit integer seed in 0..4294967295
+and batch size one. It intentionally changes historical solo outputs. The default
+`legacy` behavior and experimental `boltz2-opt` behavior are preserved.
+
+Equality assumes the same input assembly, MSA/templates/chemistry, checkpoint,
+inference settings, predictor source, numerical runtime, backend and precision.
+CPU regression tests use parsed synthetic inputs and small real random-weight
+models; they establish RNG ownership, not scientific accuracy. This is not a
+promise of bitwise equality across hardware, nondeterministic accelerator
+kernels, runtime versions, sample counts or chunk sizes. Coordinate-dependent
+resampling can choose different particles if numerical inputs differ even
+with identical RNG streams. Folder sorting defines traversal order, and RNG
+scopes provide independence from that order.
+
+Seeds are derived from the version, prediction seed and phase, without filenames,
+record labels, worker IDs or ranks. Same-shaped inputs therefore share phase
+noise. Renaming a record does not create an independent replicate. SMILES reference
+conformers use a fixed preparation-version seed, independent of the prediction
+seed, including the ETKDG fallback. A prediction seed sweep does not resample these
+prepared conformers. Feature scopes use one CPU intra-op thread. Model scopes
+use the initiating thread count, including on distributed ranks, and restore the
+caller count. Set `OMP_NUM_THREADS` before launch when controlling CPU numerics;
+CPU distributed runs can oversubscribe cores. Concurrent prediction scopes in
+one process are unsupported.
+
+### Strict numerical policy
+
+Add `--numerical_policy strict-v1 --no_kernels` to a native `record-v1` run
+on CPU or a single Linux CUDA device. For CUDA, set the workspace in the
+launch environment before the process starts:
+
+```sh
+CUBLAS_WORKSPACE_CONFIG=:4096:8 boltz predict inputs/ --accelerator gpu --devices 1 \
+  --seed 123 --seed_policy record-v1 --batch_size 1 --no_kernels --numerical_policy strict-v1
+```
+
+Strict mode enables Torch deterministic algorithms with errors for unsupported
+operations, fills uninitialized memory, and uses deterministic cuDNN without
+benchmarking. It retains native model precision and applies to structure and
+Boltz-2 affinity, including guidance. Use the native CLI with flash attention,
+optional denoiser caching and compiled kernels disabled. Direct model calls,
+distributed prediction and the optimization engine are outside this profile.
+
+On Linux, strict mode checks the seal of installed CUDA numerical libraries
+before and after each model step and verifies mapped libraries against that
+seal. When a layered filesystem reports different path and mapping identities,
+a private one-page mapping of the approved library lets the kernel
+compare both identities in its mapping view. This requires no extra process
+capabilities. Unverifiable providers are refused. Strict mode binds each distinct
+CUDA library ABI and refuses multiple real files for the same library family and ABI.
+
+Strict receipts use the `strict-runtime-v2` scientific identity. It binds the
+request, including the installed library seal, and the effective precision,
+numerical controls and kernel path. The receipt retains the full mapped library
+snapshot in its execution audit and verifies it against a separate hash.
+Different verified snapshots can share a scientific identity. Runtime-compiled
+kernels in persistent Torch or CUDA caches fall outside the installed library
+seal.
+
+Use a fresh result directory for a profile change or when moving from historical
+strict receipts to `strict-runtime-v2`. Strict mode can change outputs, runtime
+and memory use at the same seed.
+
+On PR #57 source `10aef9512071f02cb1b265100046a42da5eb349f`, all 12 strict
+exact comparisons passed on one Linux RTX PRO 6000 Blackwell GPU with driver
+580.65.06, Python 3.11.12 and PyTorch 2.12.0+cu130. They covered guided and
+ordinary Boltz-2 structure and affinity, Boltz-1 structure, folder order,
+0 and 2 loader workers, renamed and identical inputs, and custom MSA subsampling.
+A cold run started with empty compiler caches. A warm renamed-input run
+received four hash-verified compiler cache files and matched the outputs,
+settings and scientific keys. The two runs retained separately verified
+execution proofs with 17 and 16 mapped libraries. The installed library seal
+does not attest compiler cache files or establish that the warm run used them.
+
+Same-process and fresh-process checks verified completed-result reuse without
+model dispatch. The fresh-process check verified 60 canonical files and 7
+completed receipts. A separate legacy comparison found all five artifact
+files byte-identical under the reviewed equivalence between historical unset
+and explicit disabled cache settings. The original gate failure remains
+recorded. The final report applies to the exact source and settings above.
+Its SHA-256 is `91259d77335bd8eed63d044385f4465d949c83e52c33d5907a173e359bb8dc77`.
+The 2.15.3 release updates package and source-contract metadata after these
+runs. Exactness across other hardware, runtimes, precision or sampling shapes
+and settings remains unqualified. [PR #57 qualification report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#validation-only-amendment--final-qualification-passed)
+
+### Receipts and interrupted runs
+
+`record-v1` owns only `boltz_results_<input-stem>` under `--out_dir`. Distinct result
+stems can share that directory. Its hidden `.boltz-record-v1` directory contains
+preparation/completion receipts and private stages. An OS lock excludes overlapping
+publishers for that result. Workers stage artifacts privately; the coordinator
+verifies hashes and publishes canonical artifacts and receipts after worker joins.
+Ready stages survive interrupted publication and can be reused without model work.
+Partial and failed stages are retained. A normal explicit rerun can recompute a
+matching incomplete request. This is artifact recovery, not a job scheduler or an
+at-most-once computation guarantee: stop prior invocations before rerunning.
+
+Completed results are reused only after verifying content, checkpoint, source,
+settings and actual runtime identities. Checkpoint hashing can read gigabytes even
+on a completed-only run, which does not load a model. Accelerator runtime checks
+use a short separate process where needed to keep a future CUDA fork parent clean;
+ranks attest again before prediction. A mismatch preserves the old result and
+returns a failure; incompatible structures are not passed to affinity. Unrelated
+compatible slots can continue. Known per-record failures are reported after the
+normal structure-then-affinity phases, so successful eligible inputs still receive
+affinity. Unexpected exceptions and fatal device/distributed errors remain fatal.
+
+Ready-stage lookup is indexed once per invocation. Preparation receipts hash the
+referenced molecule assets and required canonical set; adding an unrelated cached
+molecule does not change the request. Source proof includes the native MSA
+correction, numerical-library binaries and software versions. These runtime hashes
+can also read substantial data on a completed-only invocation. Effective model
+threads are compared across ranks; launcher-injected OpenMP counts and GPU host
+thread counts are retained for audit rather than defining accelerator identity.
+
+The normalized FlashPairformer tier and optional kernel packages' code and binaries
+are part of the runtime proof. If a native kernel failure changes the fallback path,
+`record-v1` retains the staged arrays but refuses to publish or reuse them under
+the original runtime identity. Use a stable native kernel configuration in a fresh
+result directory. Legacy and engine fallback behavior is unchanged.
+
+Changed prediction settings require a separate result directory. `--override` is
+rejected. Legacy runs refuse marked results; `record-v1` refuses unmarked legacy
+results, even empty ones. If a crashed invocation left a genuinely empty unmarked
+directory, verify the previous owner has stopped before removing it manually, or
+choose a fresh result. Unsupported OS locking is refused in the new policy.
+
+To reuse prepared inputs with changed **prediction-only** settings, create a fresh
+`boltz_results_<stem>` and copy `processed/`, the resolved raw `msa/` assets, and
+`.boltz-record-v1/receipts/preparation/` into the same relative locations. Create the
+`.boltz-record-v1` directory first; do not copy predictions, completion receipts,
+locks or private stages. Keep input and external MSA/template/CCD/molecule assets
+available. Receipts verify their content; transport paths and timestamps do not
+define scientific identity. For relocation of the **same request**, copy the whole
+canonical result including receipts, excluding transient stages and active lock
+files. Preserve the original. There is no import command.
+
+Output format, full PAE/PDE and embeddings are reporting choices. Existing raw
+artifacts remain available for downstream reporting, but an unsupported changed
+reporting request is refused without repeating the model or rewriting history.
+Raw prediction identity is separate from downstream scorer/objective/gate identity;
+receipts do not validate an external scorer's cached scores. This CLI does not
+deduplicate identical requests across output slots. Scientific workflows should
+reuse compatible raw predictions across labels and keep their own proposal/search
+RNG and scoring receipts.
+
+Private stages can accumulate. Inspect them and verify canonical receipts before
+manually deleting task-owned stages after all prior workers have terminated. No
+automatic stage deletion or abandoned-worker reclamation is performed.
+
+The implementation adapts Ryan Ho's per-input reproducibility contribution in
+[PR #57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), retaining
+his original commit and RNG round-trip regression. Ho also reported
+`record-v1` invariance checks on MPS and Windows CUDA at commit `62cfab5`.
+On a Windows RTX 3070 Ti, he observed native guided solo-to-solo coordinate
+drift and exact equality after enabling deterministic controls. Our native
+Blackwell guided solo-versus-folder comparison differed in coordinates while
+the observed model inputs, RNG states and reported confidence and affinity
+matched. A native Blackwell solo repeat remains unverified. See the separate
+[fixed-runtime strict qualification](#strict-numerical-policy).
+[Ho's public test report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#issuecomment-7650708989)
 
 
 ## Input format
@@ -97,12 +270,37 @@ The `cyclic` flag indicates whether a polymer chain (not ligands) is cyclic, joi
 
 * The `contact` constraint specifies a contact between two residues or atoms, where `token1` and `token2` are the identifiers of the residues or atoms (in the format `[CHAIN_ID, RES_IDX/ATOM_NAME]`). `max_distance` specifies the maximum distance (in Angstrom, supported between 4A and 20A with 6A as default) between any pair of atoms in the two elements. If `force` is set to true, a potential will be used to enforce the contact constraint. 
 
+For native YAML inputs, `pocket` contacts and `contact` endpoints on protein, DNA and RNA chains must use integers from 1 through the number of residues in the named chain. A modified residue occupies one position. For ligands, use an existing atom name. Every referenced chain, including a pocket binder, must be declared in the input. Boltz rejects an input with an invalid reference even when `force` is false. By default this stops preprocessing. With `--skip_bad_inputs`, Boltz reports the error and skips that input.
+
 ### Templates
 `templates` is optional and allows specification of structural templates for protein chains. At minimum, provide the path to a CIF or PDB file.
 
 If a template has no polymer sequence metadata (for example, a PDB without SEQRES), Boltz warns and uses its observed residues as the template sequence. Missing residues are not reconstructed from author residue numbering. Templates with an existing full sequence retain that sequence and its unresolved positions.
 
-If you wish to explicitly define which of the chains in your YAML should be templated using this file, you can use the `chain_id` entry to specify them. If providing a PDB file, chain ids will be incrementally assigned to each subchain in a parent PDB chain resulting in template chain ids of A1, A2, B1, etc for PDB chains A and B. Make sure to look at the structure of the template PDB file to determine the corresponding value of `template_id` to provide. Whether a set of ids is provided or not, Boltz will find the best matching chains from the provided template. If you wish to explicitly define the mapping yourself, you may provide the corresponding `template_id`. 
+Use `chain_id` to select query chains and `template_id` to select chains from
+the template. PDB template chain IDs are assigned to subchains of each parent
+chain, for example A1, A2, B1. When both lists are supplied, Boltz pairs their
+entries in the given order. When either list is omitted, Boltz uses sequence
+alignment scores to find an optimal assignment among the candidates.
+
+With native `record-v1`, Boltz fills omitted query candidates in parsed chain
+order. The parser visits entities in first-appearance order, then their chains
+in input order. It fills omitted template candidates in parsed file chain order.
+A list you supply keeps its order. The existing assignment solver optimizes the ordered
+score matrix. When candidate counts differ, it pairs up to the smaller count.
+A unique optimal assignment has the same chain associations regardless of
+candidate order. When several assignments have the same optimal score, the
+ordered matrix and compatible solver runtime make the choice reproducible.
+An ambiguous assignment can differ from a legacy run. Supply both lists if
+your input calls for a specific scientific association.
+
+In `record-v1`, each declared template entry contributes a separate feature row
+for its mapped chains. Distinct files with the same basename stem keep their
+own rows, and repeating the same file creates another row. Compared with the
+legacy filename-based grouping, this can change a template's relative weight,
+the number of forced restraints, or which chains share visibility in a row.
+To share one row across several chains, put their `chain_id` and `template_id`
+lists in one entry.
 
 For any template you provide, you can also specify a `force` flag which will use a potential to enforce that the backbone does not deviate excessively from the template during the prediction. When using `force` one must specify also the `threshold` field which controls the distance (in Angstroms) that the prediction can deviate from the template. 
 
@@ -196,7 +394,7 @@ out_dir/
 ├── predictions/                                               # Contains the model's predictions
     ├── [input_file1]/
         ├── [input_file1]_model_0.cif                          # The predicted structure in CIF format, with the inclusion of per token pLDDT scores
-        ├── confidence_[input_file1]_model_0.json              # The confidence scores (confidence_score, ptm, iptm, ligand_iptm, protein_iptm, complex_plddt, complex_iplddt, complex_pde, complex_ipde, complex_pae, complex_ipae, chains_ptm, pair_chains_iptm, chains_pae, pair_chains_pae, the _unweighted variants of the four PAE summaries, pair_chains_ipsae and pair_chains_ipsae_directional)
+        ├── confidence_[input_file1]_model_0.json              # The confidence scores (confidence_score, ptm, iptm, ligand_iptm, protein_iptm, complex_plddt, complex_iplddt, complex_pde, complex_ipde, complex_pae, complex_ipae, chains_ptm, pair_chains_iptm, chains_pae, pair_chains_pae, the _unweighted variants of the four PAE summaries and, with --write_ipsae, pair_chains_ipsae and pair_chains_ipsae_directional)
         ├── affinity_[input_file1].json                        # The affinity scores (affinity_pred_value, affinity_probability_binary, affinity_pred_value1, affinity_probability_binary1, affinity_pred_value2, affinity_probability_binary2, affinity_pose_passed_checks)
 
         ├── pae_[input_file1]_model_0.npz                      # The predicted PAE score for every pair of tokens
@@ -273,7 +471,7 @@ Each output folder includes a confidence `.json` file with aggregated confidence
             "1": null
         }
     },
-    "pair_chains_ipsae": {            # ipSAE of each chain pair, symmetric (see below), null when undefined
+    "pair_chains_ipsae": {            # Optional with --write_ipsae, symmetric, null when undefined
         "0": {
             "0": null,
             "1": 0.8312
@@ -329,9 +527,17 @@ Two caveats when using the unweighted values for binder screening:
 
 Both sets exclude padding and the diagonal. The unweighted values also exclude tokens without a valid frame on the aligned axis, as pTM and ipTM do, and match the definition proposed for upstream Boltz in [jwohlwend/boltz#707](https://github.com/jwohlwend/boltz/pull/707). `pair_chains_pae[i][j]` is the error of chain `j` when the structure is aligned on chain `i`, so it is not symmetric. Fields with no valid token pairs are written as `null`.
 
-`pair_chains_ipsae` and `pair_chains_ipsae_directional` follow ipSAE2 ([Dunbrack, 2026](https://doi.org/10.64898/2026.11.02.763449)) with the defaults of its reference implementation, [DunbrackLab/IPSAE2](https://github.com/DunbrackLab/IPSAE2) v0.1.13. For each valid frame of the aligned chain, the scored chain gives a mean of `1 / (1 + (PAE / d0)^2)` over its residues or atoms, and the best frame sets the directional score. The 10 Å PAE cutoff applies only to protein residues and nucleotides, with ligand atoms and ions always counting. For a scored protein, d0 is `1.24 * (n0 - 15)^(1/3) - 1.8` with a 2 Å floor, where n0 is the number of residues that pass. For anything else d0 is 2 Å. A residue tokenized per atom, such as a modified residue, counts once through the mean of its passing atoms. The symmetric score takes the larger direction for two chains of the same type and otherwise aligns on the more complex chain (protein, then nucleic acid, then ligand, then ion), as the reference does. Ions have no frame, so a pair of two ions is `null`.
+Pass `--write_ipsae` to native `boltz predict` with Boltz-1 or Boltz-2 to include the two ipSAE fields shown above. They are omitted by default. The option applies to structure confidence and works with `--no_write_full_pae`.
 
-Frames follow the frame mask Boltz uses for pTM and ipTM. The reference CLI uses a frame mask when one is supplied and otherwise estimates validity from the coordinates, which can differ for ligand atoms with collinear neighbours. Every chain pair is reported, including pairs without a heavy-atom contact within 5 Å that the CLI skips by default. Both fields are computed from the PAE Boltz already predicts, so they do not need `--write_full_pae`. The ipSAE2 preprint reports 0.8 as the Boltz-2 threshold for ligand poses within 5 Å RMSD on its benchmark. As with the PAE thresholds above, calibrate on your own targets before filtering on it.
+`pair_chains_ipsae` and `pair_chains_ipsae_directional` follow ipSAE2 ([Dunbrack, 2026](https://doi.org/10.64898/2026.11.02.763449)) with the defaults of its reference implementation, [DunbrackLab/IPSAE2](https://github.com/DunbrackLab/IPSAE2) v0.1.13 (an alpha release). For each valid frame of the aligned chain, the scored chain gives a mean of `1 / (1 + (PAE / d0)^2)` over its residues or atoms, and the best frame sets the directional score. The 10 Å PAE cutoff applies only to protein residues and nucleotides, with ligand atoms and ions always counting. For a scored protein, d0 is `1.24 * (n0 - 15)^(1/3) - 1.8` with a 2 Å floor, where n0 is the number of residues that pass. For anything else d0 is 2 Å. A residue tokenized per atom, such as a modified residue, counts once through the mean of its passing atoms. The symmetric score takes the larger direction for two chains of the same type and otherwise aligns on the more complex chain (protein, then nucleic acid, then ligand, then ion), as the reference does. Ions have no frame, so a pair of two ions is `null`.
+
+In the directional table, row `i`, column `j` scores the error of chain `j` aligned on chain `i`. The keys are numeric asym IDs, mapped to input chain names by `chain_ids`. Frames use the Boltz pTM and ipTM mask. The reference CLI can infer frame validity from coordinates, which can differ for ligand atoms with collinear neighbours. Boltz identifies an ion as a single-atom nonpolymer chain whose element is on the reference ion list. Every chain pair is reported, including pairs without a heavy-atom contact within 5 Å that the reference CLI skips by default.
+
+The diagonal, an absent chain ID from another record in the batch, and a direction with no valid alignment frame are `null`. A polymer direction with a valid frame and zero residues under or at the cutoff is scored as zero. Nonfinite polymer PAE is excluded. Nonfinite PAE for a ligand or ion in an eligible direction raises an error that can stop the run before a per-record failure receipt, including in `record-v1` and `strict-v1` runs.
+
+The opt-in uses the PAE already in memory and adds a host transfer and float64 CPU scoring. Time and temporary memory grow with the number of samples and tokens, and scoring visits all chain pairs. Score interpretation depends on the reference version and settings. In particular, values and thresholds from earlier ipSAE implementations using a 1 Å protein d0 floor need their own calibration.
+
+Record provenance names this reporting option `ipsae2-v0.1.13-boltz-frame-mask-all-pairs`. Existing legacy outputs follow the normal skip rules. An existing record receipt with different reporting settings cannot be reused to produce new files. Use any retained PAE and structures for downstream rescoring.
 
 **Structure checks (Boltz-2).** The confidence scores measure positional error, not stereochemistry, so a sample with an inverted stereocentre scores the same as a correct one. Each sample is therefore checked against the same chirality and bond constraints that `--use_potentials` enforces:
 
