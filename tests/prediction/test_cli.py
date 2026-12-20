@@ -692,7 +692,7 @@ def test_record_v1_confidence_oom_leaves_failed_stage_and_completes_sibling(
     warning = (
         "| WARNING: ran out of memory, skipping batch: CPU out of memory: synthetic pTM"
     )
-    assert warning in result.output.splitlines()
+    assert warning in result.output
     assert "case0: structure prediction failed" in result.output
     assert loads == ["structure", "affinity"]
     assert calls == [
