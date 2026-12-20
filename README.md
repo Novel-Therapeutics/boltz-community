@@ -122,6 +122,7 @@ boltz-community builds on [Boltz](https://github.com/jwohlwend/boltz) by Jeremy 
 Thanks to everyone whose code, upstream PRs or reports are in this fork:
 
 - [Ryan Ho (@ryanhohoho)](https://github.com/ryanhohoho) contributed the original per-input RNG proposal and RNG-state capture and restore regression that record-v1 adapts. He reported MPS and Windows CUDA invariance checks for `record-v1` and investigated guided numerical drift and deterministic controls on a Windows RTX 3070 Ti. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [author's report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#issuecomment-7650708989))
+- [@zuhalsicim](https://github.com/zuhalsicim) contributed the [upstream pocket and contact constraint validation](https://github.com/jwohlwend/boltz/pull/758) adapted in this fork.
 - [@strawberryHunter](https://github.com/strawberryHunter): MSA deletion-feature correction
 - [@Kulraj69](https://github.com/Kulraj69): CSV MSA sequence parsing
 - [@shnksi](https://github.com/shnksi): mmCIF/PDB interface computation fix
