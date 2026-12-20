@@ -515,8 +515,8 @@ def run_fk_schedule(monkeypatch):
 @pytest.mark.parametrize(
     "contact,gamma_min,noise_scale,first_t_hat",
     [
-        pytest.param(True, 0.5, 1.003, 1.0, id="structure-no-churn"),
-        pytest.param(False, 0.0, 0.0, 1.2, id="affinity-zero-noise-scale"),
+        pytest.param(True, 0.5, 1.003, 1.0, id="below-churn-threshold"),
+        pytest.param(False, 0.0, 0.0, 1.2, id="positive-gamma-zero-noise-scale"),
     ],
 )
 def test_fk_first_energy_at_final_step(
@@ -549,8 +549,8 @@ def test_fk_first_energy_at_final_step(
 
 
 def test_fk_churn_retains_ancestor_energies_and_guidance_correction(run_fk_schedule):
-    output, weights, _ = run_fk_schedule(
-        [[0.1, 0.5, 0.2], [0.3, 0.7, 0.0], [0.6, 0.4, 0.5]],
+    output, weights, noisy_chunks = run_fk_schedule(
+        [[1.0, 1.5, 2.0], [2.25, 1.5, 2.5], [2.5, 1.75, 2.0]],
         [[[2, 0, 2]], [[2, 1, 0]], [[1]]],
         batch=1,
         cap=3,
@@ -564,21 +564,27 @@ def test_fk_churn_retains_ancestor_energies_and_guidance_correction(run_fk_sched
     )
 
     # Schedule [1, 0.625, 0.25, 0] has positive churn before the final step.
-    # The first draw selects prior energies [0.2, 0.1, 0.2], so the next
-    # differences are [-0.1, -0.6, 0.2]. The two opposite guidance vectors
-    # contribute a likelihood correction of minus the squared x shift / variance.
-    ancestors = torch.tensor([0.2, 0.1, 0.2])
-    shifts = 0.1 * ancestors * (1 - 0.625 / 1.2)
+    # The first draw selects the denoised parents with amplitudes [2, 1, 2].
+    # Step one starts from their guided coordinates, advanced to sigma 0.625.
+    first_parents = [2.0, 1.0, 2.0]
+    first_step_fraction = 1 - 0.625 / 1.2
+    torch.testing.assert_close(
+        noisy_chunks[1][0], _fk_coords(first_parents) * (0.9 * first_step_fraction)
+    )
+
+    # The two opposite guidance vectors contribute a correction of minus the
+    # squared x shift / variance. The amplitudes make it differ across parents.
+    shifts = 0.1 * torch.tensor(first_parents) * first_step_fraction
     correction = -shifts.square() / (0.75**2 - 0.625**2)
     logits = [
-        torch.tensor([-0.4, -2.0, -0.8]),
-        torch.tensor([-0.4, -2.4, 0.8]) + correction,
-        # After the second draw the prior energies are [0.0, 0.7, 0.3].
-        torch.tensor([-2.4, 1.2, -0.8]),
+        torch.tensor([-4.0, -6.0, -8.0]),
+        torch.tensor([-1.0, -2.0, -2.0]) + correction,
+        # After the second draw the prior energies are [2.5, 1.5, 2.25].
+        torch.tensor([0.0, -1.0, 1.0]),
     ]
     for actual, expected in zip(weights, logits):
         torch.testing.assert_close(actual, expected.softmax(dim=0)[None, :])
-    torch.testing.assert_close(output, _fk_coords([0.4]))
+    torch.testing.assert_close(output, _fk_coords([1.75]))
 
 
 @pytest.mark.parametrize("cap", [1, 4, 9])
