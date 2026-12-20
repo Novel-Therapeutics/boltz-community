@@ -135,7 +135,7 @@ Version numbers below refer to boltz-community releases.
 
 **Tests & CI:**
 - Fixed layer test fixtures leaking PyTorch gradient state into later tests ([#45](https://github.com/Novel-Therapeutics/boltz-community/pull/45))
-- **1,088 tests passed** on main commit [`e92d376`](https://github.com/Novel-Therapeutics/boltz-community/commit/e92d3767ed9f1d9b0ef1e8f695955f575632d6c4) across the [CPU](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/50627776563) and [GPU](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/50627776572) test suites.
+- **1,092 tests passed** on main commit [`0300390`](https://github.com/Novel-Therapeutics/boltz-community/commit/0300390870e48cf590b0d74ba1fe4fd91c8160dc) across the [CPU](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/50656619052) and [GPU](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/50656619144) test suites.
 - Historical native tests include [PR #57 CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/49805257693) on `10aef951` and an earlier snapshot's [historical CPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830835) and [historical GPU CI](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/44984830842). Separately recorded Blackwell checks cover the experimental engine's pinned stack.
 - GitHub Actions runs CPU tests on pushes to main and pull requests targeting main, and GPU tests on T4 runners on pushes to main
 
