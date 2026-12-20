@@ -1129,15 +1129,25 @@ class Boltz2(LightningModule):
                 if self.predict_args.get("write_full_pde", True):
                     pred_dict["pde"] = out["pde"]
                 pred_dict["plddt"] = out["plddt"]
-                pred_dict["confidence_score"] = (
-                    4 * out["complex_plddt"]
-                    + (
-                        out["iptm"]
-                        if not torch.allclose(
-                            out["iptm"], torch.zeros_like(out["iptm"])
-                        )
-                        else out["ptm"]
+                iptm = out["iptm"]
+                batch_size = batch["atom_pad_mask"].shape[0]
+                if batch_size == 1:
+                    ranking_tm = (
+                        out["ptm"]
+                        if torch.allclose(iptm, torch.zeros_like(iptm))
+                        else iptm
                     )
+                else:
+                    # Use pTM only when every sample of this record has zero iPTM.
+                    iptm_by_record = iptm.reshape(batch_size, -1)
+                    use_ptm = torch.isclose(
+                        iptm_by_record, torch.zeros_like(iptm_by_record)
+                    ).all(dim=1, keepdim=True)
+                    ranking_tm = torch.where(
+                        use_ptm, out["ptm"].reshape_as(iptm_by_record), iptm_by_record
+                    ).reshape_as(iptm)
+                pred_dict["confidence_score"] = (
+                    4 * out["complex_plddt"] + ranking_tm
                 ) / 5
 
                 pred_dict["complex_plddt"] = out["complex_plddt"]

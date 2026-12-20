@@ -19,14 +19,18 @@ from boltz.model.modules.trunkv2 import (
 from boltz.model.modules.utils import LinearNoBias
 
 
-def _concat_confidence_outputs(out_dicts):
-    """Concatenate sequential confidence outputs, preserving nested dicts."""
+def _concat_confidence_outputs(out_dicts, *, batched=False):
+    """Combine sequential confidence leaves in record-major sample order."""
     first = out_dicts[0]
     if isinstance(first, dict):
         return {
-            key: _concat_confidence_outputs([out[key] for out in out_dicts])
+            key: _concat_confidence_outputs(
+                [out[key] for out in out_dicts], batched=batched
+            )
             for key in first
         }
+    if batched:
+        return torch.stack(out_dicts, dim=1).flatten(0, 1)
     return torch.cat(out_dicts, dim=0)
 
 
@@ -134,15 +138,22 @@ class ConfidenceModule(nn.Module):
         use_kernels: bool = False,
     ):
         if run_sequentially and multiplicity > 1:
-            assert z.shape[0] == 1, "Not supported with batch size > 1"
+            batch_size = z.shape[0]
             out_dicts = []
             for sample_idx in range(multiplicity):
+                # Coordinates are record-major. Keep one sample per record so
+                # conditioning, masks and chain summaries use the original batch.
+                sample_coords = (
+                    x_pred[sample_idx : sample_idx + 1]
+                    if batch_size == 1
+                    else x_pred[sample_idx::multiplicity]
+                )
                 out_dicts.append(  # noqa: PERF401
                     self.forward(
                         s_inputs,
                         s,
                         z,
-                        x_pred[sample_idx : sample_idx + 1],
+                        sample_coords,
                         feats,
                         pred_distogram_logits,
                         multiplicity=1,
@@ -151,7 +162,7 @@ class ConfidenceModule(nn.Module):
                     )
                 )
 
-            return _concat_confidence_outputs(out_dicts)
+            return _concat_confidence_outputs(out_dicts, batched=batch_size > 1)
 
         s_inputs = self.s_inputs_norm(s_inputs)
         if not self.no_update_s:
