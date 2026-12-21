@@ -158,6 +158,7 @@ Thanks to everyone whose code, upstream PRs or reports are in this fork:
 - [Richard Shuai (@richardshuai-ant)](https://github.com/richardshuai-ant): [initial public release](https://github.com/anthropics/uplifting-biomolecular-modeling/commit/f4f62fa6592ae4938d49b1757bea0cfeff9f468e) of Anthropic's model-optimization kits.
 - [@UniversalBasicInc](https://github.com/UniversalBasicInc): Intel GPU support
 - [@corinwagen](https://github.com/corinwagen): CPU checkpoint staging
+- [@monken](https://github.com/monken): MSA result-download validation ([#18](https://github.com/Novel-Therapeutics/boltz-community/pull/18))
 - [@fnachon](https://github.com/fnachon): macOS libomp fix
 - [@AtharvaTilewale](https://github.com/AtharvaTilewale): unweighted PAE summaries
 - [@edusbarbosa](https://github.com/edusbarbosa): scheduler fix with warmup disabled
