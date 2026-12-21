@@ -503,30 +503,23 @@ class ConfidenceHeads(nn.Module):
             out_dict["pae"], pred_distogram_logits, feats, multiplicity
         )
 
-        frame_mask = None
-        try:
-            _, frame_mask = compute_frame_pred(
-                x_pred, feats["frames_idx"], feats, multiplicity, inference=True
-            )
-            ptm, iptm, ligand_iptm, protein_iptm, pair_chains_iptm = compute_ptms(
-                pae_logits, x_pred, feats, multiplicity, frame_mask=frame_mask
-            )
-            out_dict["ptm"] = ptm
-            out_dict["iptm"] = iptm
-            out_dict["ligand_iptm"] = ligand_iptm
-            out_dict["protein_iptm"] = protein_iptm
-            out_dict["pair_chains_iptm"] = pair_chains_iptm
-        except Exception as e:
-            print(f"Error in compute_ptms: {e}")
-            out_dict["ptm"] = torch.zeros_like(complex_plddt)
-            out_dict["iptm"] = torch.zeros_like(complex_plddt)
-            out_dict["ligand_iptm"] = torch.zeros_like(complex_plddt)
-            out_dict["protein_iptm"] = torch.zeros_like(complex_plddt)
-            out_dict["pair_chains_iptm"] = torch.zeros_like(complex_plddt)
+        _, frame_mask = compute_frame_pred(
+            x_pred,
+            feats["frames_idx"],
+            feats,
+            multiplicity,
+            inference=True,
+            raise_on_assignment_error=True,
+        )
+        (
+            out_dict["ptm"],
+            out_dict["iptm"],
+            out_dict["ligand_iptm"],
+            out_dict["protein_iptm"],
+            out_dict["pair_chains_iptm"],
+        ) = compute_ptms(pae_logits, x_pred, feats, multiplicity, frame_mask=frame_mask)
 
         # Unweighted PAE summaries, reported alongside the contact-weighted ones.
-        # If frame construction failed above, frame_mask is None and only
-        # padding is masked.
         (
             out_dict["complex_pae_unweighted"],
             out_dict["complex_ipae_unweighted"],
@@ -536,9 +529,6 @@ class ConfidenceHeads(nn.Module):
             out_dict["pae"], feats, multiplicity, frame_mask=frame_mask
         )
         if write_ipsae:
-            if frame_mask is None:
-                # A frame construction failure leaves no known valid frames.
-                frame_mask = torch.zeros_like(out_dict["pae"][..., 0], dtype=torch.bool)
             (
                 out_dict["pair_chains_ipsae"],
                 out_dict["pair_chains_ipsae_directional"],

@@ -24,6 +24,8 @@ def compute_frame_pred(
     multiplicity,
     resolved_mask=None,
     inference=False,
+    *,
+    raise_on_assignment_error=False,
 ):
     with torch.amp.autocast(pred_atom_coords.device.type, enabled=False):
         asym_id_token = feats["asym_id"]
@@ -92,6 +94,8 @@ def compute_frame_pred(
             try:
                 frames_idx_pred[i, :, token_idx : token_idx + num_atoms, :] = frames
             except Exception as e:
+                if raise_on_assignment_error:
+                    raise
                 print(f"Failed to process {feats['pdb_id']} due to {e}")
             token_idx += num_tokens
             atom_idx += num_atoms

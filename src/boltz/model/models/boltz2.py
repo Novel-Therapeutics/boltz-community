@@ -1210,8 +1210,10 @@ class Boltz2(LightningModule):
             return pred_dict
 
         except RuntimeError as e:  # catch out of memory exceptions
-            if "out of memory" in str(e):
-                print("| WARNING: ran out of memory, skipping batch")
+            message = str(e)
+            if "out of memory" in message:
+                detail = " ".join(message.splitlines())
+                print(f"| WARNING: ran out of memory, skipping batch: {detail}")
                 device_type = self.device.type
                 if device_type == "cuda":
                     torch.cuda.empty_cache()
@@ -1221,8 +1223,7 @@ class Boltz2(LightningModule):
                     torch.xpu.empty_cache()
                 gc.collect()
                 return {"exception": True}
-            else:
-                raise e
+            raise
 
     def configure_optimizers(self) -> torch.optim.Optimizer:
         """Configure the optimizer."""
