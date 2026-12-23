@@ -395,6 +395,35 @@ assert featurizerv2.process_residue_constraint_features.__module__ == (
     subprocess.run([sys.executable, "-c", program], check=True)
 
 
+def test_engine_keeps_legacy_token_bonds_by_default():
+    program = """
+from types import SimpleNamespace
+import numpy as np
+from boltz.upstream.bootstrap import install
+from boltz.upstream.contract import engine_root
+
+install(engine_root().parent / "reference")
+from boltz.data.feature.featurizerv2 import process_token_features
+from boltz.data.types import Chain, TokenBondV2, TokenV2, Tokenized
+
+data = Tokenized(
+    tokens=np.zeros(1, dtype=TokenV2),
+    bonds=np.array([(0, 0, 2)], dtype=TokenBondV2),
+    structure=SimpleNamespace(chains=np.zeros(0, dtype=Chain)),
+    msa={},
+)
+for options, expected in [({}, 2), ({"corrected_token_bonds": True}, 0)]:
+    result = process_token_features(
+        data, np.random.default_rng(7),
+        inference_pocket_constraints=None, inference_contact_constraints=None,
+        **options,
+    )
+    assert result["type_bonds"].item() == expected
+    assert result["token_bonds"].item() == bool(expected)
+"""
+    subprocess.run([sys.executable, "-c", program], check=True)
+
+
 def test_reference_affinity_filter_accepts_only_prepared_affinity_inputs(tmp_path):
     program = """
 from pathlib import Path
