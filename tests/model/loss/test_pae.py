@@ -8,6 +8,9 @@ import torch
 from boltz.data import const
 from boltz.model.layers.confidence_utils import compute_frame_pred as frame_v2
 from boltz.model.loss.confidence import compute_frame_pred as frame_v1
+from boltz.model.loss.confidence import pae_loss as pae_loss_v1
+from boltz.model.loss.confidencev2 import get_target_pae
+from boltz.model.loss.confidencev2 import pae_loss as pae_loss_v2
 from boltz.model.loss.validation import compute_pae_mae
 
 PROTEIN = const.chain_type_ids["PROTEIN"]
@@ -276,3 +279,146 @@ def test_matched_ligand_keeps_its_center_even_on_ties_and_underfilled_frames(
     assert not geometry_ok[0, [1, 4], 4:8].any()
     # Two atoms share coordinates in sample 3, so both own centers overlap a neighbor.
     assert not geometry_ok[0, 3, 4:6].any()
+
+
+def _logits(shape):
+    positions = torch.arange(torch.Size(shape).numel(), dtype=torch.float)
+    return (positions.sin() + (positions / 13).cos()).reshape(shape).requires_grad_()
+
+
+def _mean_error(logits, labels):
+    if labels.numel() == 0:
+        return logits.new_zeros(())
+    return torch.nn.functional.cross_entropy(logits, labels, reduction="sum") / (
+        labels.numel() + 1e-7
+    )
+
+
+def _expected_absolute(logits, target, valid, max_dist, keep_records):
+    samples = logits.shape[1]
+    bins = logits.shape[-1]
+    losses = []
+    for b, m in itertools.product(keep_records, range(samples)):
+        keep = valid[b, m]
+        values = target[b, m][keep]
+        labels = (values * (bins / max_dist)).long().clamp(max=bins - 1)
+        losses.append(_mean_error(logits[b, m][keep], labels))
+    return torch.stack(losses).mean()
+
+
+@pytest.mark.parametrize(
+    ("mapping_dtype", "shared"),
+    [(torch.long, False), (torch.bool, False), (torch.float, True)],
+)
+def test_confidence_pae_targets_losses_and_gradients(mapping_dtype, shared):
+    batch, samples = 2, 5
+    feats, true, pred, resolved = _case(batch, samples, mapping_dtype)
+    # A noncollinear frame referencing another token cannot supply a row or column.
+    feats["frames_idx"][1, 2] = feats["frames_idx"][1, 1]
+    if shared:
+        resolved = resolved[:, :1].expand_as(resolved)
+    target, valid = _reference(feats, true, pred, resolved)
+    inputs = {
+        "pred_atom_coords": pred.flatten(0, 1),
+        "feats": feats,
+        "true_atom_coords": true.flatten(0, 1),
+        "true_coords_resolved_mask": resolved[:, 0]
+        if shared
+        else resolved.flatten(0, 1),
+        "multiplicity": samples,
+    }
+    actual_target, actual_mask = get_target_pae(**inputs)
+    torch.testing.assert_close(actual_mask.bool(), valid)
+    torch.testing.assert_close(
+        actual_target[valid], target[valid], atol=2e-6, rtol=1e-5
+    )
+
+    logits = _logits((*target.shape, 8))
+    max_dist = 2.0
+    expected = _expected_absolute(logits, target, valid, max_dist, range(batch))
+    (expected_grad,) = torch.autograd.grad(expected, logits)
+
+    loss_v1 = pae_loss_v1(logits.flatten(0, 1), **inputs, max_dist=max_dist)
+    loss_v2, _ = pae_loss_v2(logits.flatten(0, 1), **inputs, max_dist=max_dist)
+    for loss in (loss_v1, loss_v2):
+        torch.testing.assert_close(loss, expected)
+        (grad,) = torch.autograd.grad(loss, logits)
+        torch.testing.assert_close(grad, expected_grad)
+
+
+@pytest.mark.parametrize("mask_record", [False, True])
+def test_relative_pae_requires_both_samples_to_have_the_pair(mask_record):
+    batch, samples, bins = 2, 5, 8
+    feats, true, pred, resolved = _case(batch, samples)
+    target, valid = _reference(feats, true, pred, resolved)
+    assert (valid[0, 0] & ~valid[0, 1]).any()
+    assert (valid[0, 0] & valid[0, 1]).any()
+    assert not (valid[0, 0] & valid[0, 4]).any()
+    max_dist = 2.0
+    logits = _logits((*target.shape, bins))
+    relative_logits = _logits(
+        (batch, samples, samples, *target.shape[-2:], 2 * bins - 1)
+    )
+    keep_records = [0] if mask_record else [0, 1]
+    expected_relative = []
+    for b, i, j in itertools.product(keep_records, range(samples), range(samples)):
+        keep = valid[b, i] & valid[b, j]
+        delta = target[b, i][keep] - target[b, j][keep]
+        labels = (delta * (bins / max_dist)).long().clamp(1 - bins, bins - 1) + bins - 1
+        expected_relative.append(_mean_error(relative_logits[b, i, j][keep], labels))
+    expected_relative = torch.stack(expected_relative).mean()
+    expected_absolute = _expected_absolute(
+        logits, target, valid, max_dist, keep_records
+    )
+
+    abs_loss, rel_loss = pae_loss_v2(
+        logits.flatten(0, 1),
+        pred.flatten(0, 1),
+        feats,
+        true.flatten(0, 1),
+        resolved.flatten(0, 1),
+        multiplicity=samples,
+        max_dist=max_dist,
+        mask_loss=torch.tensor([1.0, 0.0]) if mask_record else None,
+        relative_confidence_supervision=True,
+        relative_pred_pae=relative_logits,
+    )
+    torch.testing.assert_close(abs_loss, expected_absolute)
+    torch.testing.assert_close(rel_loss, expected_relative)
+    grads = torch.autograd.grad(abs_loss + rel_loss, (logits, relative_logits))
+    expected_grads = torch.autograd.grad(
+        expected_absolute + expected_relative, (logits, relative_logits)
+    )
+    torch.testing.assert_close(grads, expected_grads)
+
+
+@pytest.mark.parametrize("missing", [None, "flank", "center"])
+def test_modified_nucleotide_argmax_fallback_cannot_supply_a_missing_atom(missing):
+    feats, true, pred, resolved = _case(1, 1)
+    feats["modified"] = torch.zeros_like(feats["mol_type"])
+    feats["modified"][0, 2:4] = 1
+    feats["frame_resolved_mask"][0, 2:4] = 0
+    features = torch.zeros(1, true.shape[-2], 17, dtype=torch.long)
+    # The modified protein has a repeated frame placeholder and a resolved CA center.
+    features[0, 6:9, 1:4] = torch.eye(3, dtype=features.dtype)  # N, CA, C
+    # Channels follow the featurizer's atom-name encoding: P, C4', C3', C1'.
+    p, c4, c3, c1 = 5, 10, 12, 16
+    feats["atom_backbone_feat"] = features
+    a, b, c = (9, 10, 11)
+    if missing == "center":
+        feats["frames_idx"][0, 3] = torch.tensor([b, a, c])
+        features[0, a, p] = features[0, b, c1] = 1
+    else:
+        features[0, a, p if missing == "flank" else c1] = features[0, b, c3] = 1
+    features[0, c, c4] = 1
+    _, valid = _reference(feats, true, pred, resolved)
+    if missing is not None:
+        valid[:, :, 3, :] = False
+    if missing == "center":
+        valid[:, :, :, 3] = False
+    assert not valid[:, :, 2, :].any()
+    assert valid[:, :, :, 2].any()
+    _, mask = get_target_pae(
+        pred.flatten(0, 1), feats, true.flatten(0, 1), resolved.flatten(0, 1)
+    )
+    torch.testing.assert_close(mask.bool(), valid)

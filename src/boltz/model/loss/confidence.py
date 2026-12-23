@@ -3,6 +3,7 @@ from torch import nn
 
 from boltz.data import const
 from boltz.model.layers.confidence_utils import (
+    matched_frame_masks,
     matched_nonpolymer_frames,
     resolved_by_sample,
 )
@@ -345,7 +346,6 @@ def pae_loss(
     """
     # Retrieve frames and resolved masks
     frames_idx_original = feats["frames_idx"]
-    mask_frame_true = feats["frame_resolved_mask"]
 
     # Adjust the frames for nonpolymers after symmetry correction!
     # NOTE: frames of polymers do not change under symmetry!
@@ -371,7 +371,11 @@ def pae_loss(
 
     # Compute pred frames and mask
     frames_idx_pred, mask_collinear_pred = compute_frame_pred(
-        pred_atom_coords, frames_idx_original, feats, multiplicity
+        pred_atom_coords,
+        frames_idx_original,
+        feats,
+        multiplicity,
+        resolved_mask=true_coords_resolved_mask,
     )
     frame_pred_atom_a, frame_pred_atom_b, frame_pred_atom_c = (
         frames_idx_pred[:, :, :, 0],
@@ -390,18 +394,12 @@ def pae_loss(
     )
 
     # Compute mask for the pae loss
-    b_true_resolved_mask = true_coords_resolved_mask[
-        torch.arange(B // multiplicity)[:, None, None].to(
-            pred_coords_transformed.device
-        ),
-        frame_true_atom_b,
-    ]
-
+    frame_resolved, center_resolved = matched_frame_masks(
+        feats, true_coords_resolved_mask, frames_idx_true
+    )
     pair_mask = (
-        mask_frame_true[:, None, :, None]  # if true frame is invalid
-        * mask_collinear_true[:, :, :, None]  # if true frame is invalid
-        * mask_collinear_pred[:, :, :, None]  # if pred frame is invalid
-        * b_true_resolved_mask[:, :, None, :]  # If atom j is not resolved
+        (frame_resolved * mask_collinear_true * mask_collinear_pred)[:, :, :, None]
+        * center_resolved[:, :, None, :]
         * feats["token_pad_mask"][:, None, :, None]
         * feats["token_pad_mask"][:, None, None, :]
     )

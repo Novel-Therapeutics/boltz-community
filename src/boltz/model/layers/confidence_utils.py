@@ -25,6 +25,24 @@ def matched_frame_masks(
     batch = torch.arange(batch_size, device=frames_idx.device)[:, None, None, None]
     sample = torch.arange(multiplicity, device=frames_idx.device)[None, :, None, None]
     atoms = resolved[batch, sample, frames_idx]
+    if "atom_backbone_feat" in feats and "modified" in feats:
+        # For modified nucleotides the featurizer uses argmax even when an
+        # expected atom name is absent, so index zero can be a different atom.
+        mol_type = feats["mol_type"]
+        is_nucleotide = (mol_type == const.chain_type_ids["DNA"]) | (
+            mol_type == const.chain_type_ids["RNA"]
+        )
+        modified_nucleotide = feats["modified"].bool() & is_nucleotide
+        offset = 1 + len(const.protein_backbone_atom_index)
+        atom_types = torch.tensor(
+            [
+                offset + const.nucleic_backbone_atom_index[name]
+                for name in ("C1'", "C3'", "C4'")
+            ],
+            device=frames_idx.device,
+        )
+        named_atoms = feats["atom_backbone_feat"][batch, frames_idx, atom_types].bool()
+        atoms = atoms & (~modified_nucleotide[:, None, :, None] | named_atoms)
     token = torch.arange(num_tokens, device=frames_idx.device)
     owns_center = feats["atom_to_token"][batch[..., 0], frames_idx[..., 1], token].bool()
     return atoms.all(dim=-1) & owns_center, atoms[..., 1] & owns_center
