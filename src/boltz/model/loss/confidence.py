@@ -2,6 +2,10 @@ import torch
 from torch import nn
 
 from boltz.data import const
+from boltz.model.layers.confidence_utils import (
+    matched_nonpolymer_frames,
+    resolved_by_sample,
+)
 
 
 def confidence_loss(
@@ -512,6 +516,12 @@ def compute_frame_pred(
         .reshape(B // multiplicity, multiplicity, -1, 3)
     )
 
+    matched_resolved = (
+        resolved_by_sample(resolved_mask, B // multiplicity, multiplicity)
+        if resolved_mask is not None and not inference
+        else None
+    )
+
     # Iterate through the batch and update the frames for nonpolymers
     for i, pred_atom_coord in enumerate(pred_atom_coords):
         token_idx = 0
@@ -537,35 +547,22 @@ def compute_frame_pred(
             ).sum(-1) ** 0.5
 
             # Sort the atoms by distance
-            if inference:
-                resolved_pair = 1 - (
-                    feats["atom_pad_mask"][i][mask_chain_atom.bool()][None, :]
-                    * feats["atom_pad_mask"][i][mask_chain_atom.bool()][:, None]
-                ).to(torch.float32)
-                resolved_pair[resolved_pair == 1] = torch.inf
-                indices = torch.sort(dist_mat + resolved_pair, axis=2).indices
+            if matched_resolved is not None:
+                chain_resolved = matched_resolved[i, :, mask_chain_atom.bool()]
+                frames = matched_nonpolymer_frames(dist_mat, chain_resolved)
             else:
-                if resolved_mask is None:
-                    resolved_mask = feats["atom_resolved_mask"]
+                mask_key = "atom_pad_mask" if inference else "atom_resolved_mask"
+                chain_resolved = feats[mask_key][i][mask_chain_atom.bool()]
                 resolved_pair = 1 - (
-                    resolved_mask[i][mask_chain_atom.bool()][None, :]
-                    * resolved_mask[i][mask_chain_atom.bool()][:, None]
+                    chain_resolved[None, :] * chain_resolved[:, None]
                 ).to(torch.float32)
                 resolved_pair[resolved_pair == 1] = torch.inf
                 indices = torch.sort(dist_mat + resolved_pair, axis=2).indices
-
-            # Compute the frames
-            frames = (
-                torch.cat(
-                    [
-                        indices[:, :, 1:2],
-                        indices[:, :, 0:1],
-                        indices[:, :, 2:3],
-                    ],
+                frames = torch.cat(
+                    [indices[:, :, 1:2], indices[:, :, 0:1], indices[:, :, 2:3]],
                     dim=2,
                 )
-                + atom_idx
-            )
+            frames = frames + atom_idx
             frames_idx_pred[i, :, token_idx : token_idx + num_atoms, :] = frames
             token_idx += num_tokens
             atom_idx += num_atoms

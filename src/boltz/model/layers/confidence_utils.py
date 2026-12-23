@@ -6,6 +6,47 @@ from torch import nn
 from boltz.data import const
 
 
+def resolved_by_sample(
+    resolved_mask: torch.Tensor, batch_size: int, multiplicity: int
+) -> torch.Tensor:
+    """View shared or flattened resolved masks as (batch, sample, atom)."""
+    resolved_mask = resolved_mask.bool()
+    if resolved_mask.shape[0] == batch_size:
+        return resolved_mask[:, None, :].expand(-1, multiplicity, -1)
+    return resolved_mask.reshape(batch_size, multiplicity, -1)
+
+
+def matched_frame_masks(
+    feats: dict[str, torch.Tensor], resolved_mask: torch.Tensor, frames_idx: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return resolved frame rows and owned, resolved center columns."""
+    batch_size, multiplicity, num_tokens, _ = frames_idx.shape
+    resolved = resolved_by_sample(resolved_mask, batch_size, multiplicity)
+    batch = torch.arange(batch_size, device=frames_idx.device)[:, None, None, None]
+    sample = torch.arange(multiplicity, device=frames_idx.device)[None, :, None, None]
+    atoms = resolved[batch, sample, frames_idx]
+    token = torch.arange(num_tokens, device=frames_idx.device)
+    owns_center = feats["atom_to_token"][batch[..., 0], frames_idx[..., 1], token].bool()
+    return atoms.all(dim=-1) & owns_center, atoms[..., 1] & owns_center
+
+
+def matched_nonpolymer_frames(
+    distances: torch.Tensor, chain_resolved: torch.Tensor
+) -> torch.Tensor:
+    """Select resolved neighbors while keeping each ligand atom as its own center."""
+    center = torch.arange(distances.shape[-1], device=distances.device)[None, :, None]
+    distances.masked_fill_(~chain_resolved[:, None, :], torch.inf)
+    distances.diagonal(dim1=-2, dim2=-1).fill_(torch.inf)
+    neighbors = torch.sort(distances, dim=-1).indices[..., :2]
+    usable = chain_resolved[:, :, None] & distances.gather(-1, neighbors).isfinite()
+    # A repeated center invalidates an underfilled frame but preserves its column.
+    neighbors = torch.where(usable, neighbors, center)
+    return torch.cat(
+        (neighbors[..., :1], center.expand_as(neighbors[..., :1]), neighbors[..., 1:]),
+        dim=-1,
+    )
+
+
 def compute_collinear_mask(v1, v2):
     norm1 = torch.norm(v1, dim=1, keepdim=True)
     norm2 = torch.norm(v2, dim=1, keepdim=True)
@@ -41,6 +82,12 @@ def compute_frame_pred(
         .reshape(B // multiplicity, multiplicity, -1, 3)
     )
 
+    matched_resolved = (
+        resolved_by_sample(resolved_mask, B // multiplicity, multiplicity)
+        if resolved_mask is not None and not inference
+        else None
+    )
+
     # Iterate through the batch and modify the frames for nonpolymers
     for i, pred_atom_coord in enumerate(pred_atom_coords):
         token_idx = 0
@@ -64,33 +111,22 @@ def compute_frame_pred(
                 )
                 ** 2
             ).sum(-1) ** 0.5
-            if inference:
-                resolved_pair = 1 - (
-                    feats["atom_pad_mask"][i][mask_chain_atom.bool()][None, :]
-                    * feats["atom_pad_mask"][i][mask_chain_atom.bool()][:, None]
-                ).to(torch.float32)
-                resolved_pair[resolved_pair == 1] = torch.inf
-                indices = torch.sort(dist_mat + resolved_pair, axis=2).indices
+            if matched_resolved is not None:
+                chain_resolved = matched_resolved[i, :, mask_chain_atom.bool()]
+                frames = matched_nonpolymer_frames(dist_mat, chain_resolved)
             else:
-                if resolved_mask is None:
-                    resolved_mask = feats["atom_resolved_mask"]
+                mask_key = "atom_pad_mask" if inference else "atom_resolved_mask"
+                chain_resolved = feats[mask_key][i][mask_chain_atom.bool()]
                 resolved_pair = 1 - (
-                    resolved_mask[i][mask_chain_atom.bool()][None, :]
-                    * resolved_mask[i][mask_chain_atom.bool()][:, None]
+                    chain_resolved[None, :] * chain_resolved[:, None]
                 ).to(torch.float32)
                 resolved_pair[resolved_pair == 1] = torch.inf
                 indices = torch.sort(dist_mat + resolved_pair, axis=2).indices
-            frames = (
-                torch.cat(
-                    [
-                        indices[:, :, 1:2],
-                        indices[:, :, 0:1],
-                        indices[:, :, 2:3],
-                    ],
+                frames = torch.cat(
+                    [indices[:, :, 1:2], indices[:, :, 0:1], indices[:, :, 2:3]],
                     dim=2,
                 )
-                + atom_idx
-            )
+            frames = frames + atom_idx
             try:
                 frames_idx_pred[i, :, token_idx : token_idx + num_atoms, :] = frames
             except Exception as e:
