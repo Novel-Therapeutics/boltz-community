@@ -1,6 +1,4 @@
-import itertools
 import pickle
-import random
 from pathlib import Path
 from typing import Optional
 
@@ -10,6 +8,10 @@ from rdkit.Chem import Mol
 from tqdm import tqdm
 
 from boltz.data import const
+from boltz.data.chain_symmetry import (
+    all_different_after_swap as all_different_after_swap,
+)
+from boltz.data.chain_symmetry import select_chain_assignments
 from boltz.data.pad import pad_dim
 from boltz.model.loss.confidence import lddt_dist
 
@@ -237,11 +239,6 @@ def get_current_idx_list(data):
                         ]
                     )
     return idx
-
-
-def all_different_after_swap(l):
-    final = [s[-1] for s in l]
-    return len(final) == len(set(final))
 
 
 def minimum_lddt_symmetry_coords(
@@ -601,17 +598,7 @@ def get_chain_symmetries(cropped, max_n_symmetries=100):
         if not found:
             symmetries.append([(i, start, end, chain_in_crop[i], chain["mol_type"])])
 
-    combinations = itertools.product(*swaps)
-    # to avoid combinatorial explosion, bound the number of combinations even considered
-    combinations = list(itertools.islice(combinations, max_n_symmetries * 10))
-    # filter for all chains getting a different assignment
-    combinations = [c for c in combinations if all_different_after_swap(c)]
-
-    if len(combinations) > max_n_symmetries:
-        combinations = random.sample(combinations, max_n_symmetries)
-
-    if len(combinations) == 0:
-        combinations.append([])
+    combinations = select_chain_assignments(swaps, max_n_symmetries)
 
     for i in range(len(symmetries) - 1, -1, -1):
         if not any(chain[3] for chain in symmetries[i]):
