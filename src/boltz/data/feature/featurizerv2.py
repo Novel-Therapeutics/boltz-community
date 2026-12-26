@@ -15,6 +15,7 @@ from torch import Tensor, from_numpy
 from torch.nn.functional import one_hot
 
 from boltz.data import const
+from boltz.data.feature.component_bond_labels import verified_component_diagonals
 from boltz.data.mol import (
     get_amino_acids_symmetries,
     get_chain_symmetries,
@@ -816,6 +817,7 @@ def process_token_features(  # noqa: C901, PLR0915, PLR0912
     bonds_type = torch.zeros(num_tokens, num_tokens, dtype=torch.long)
     covalent_type = const.bond_type_ids["COVALENT"] + 1
     explicit_pairs = []
+    ordinary_diagonals = {}
     for token_bond in token_bonds:
         token_1 = tok_to_idx[token_bond["token_1"]]
         token_2 = tok_to_idx[token_bond["token_2"]]
@@ -824,8 +826,13 @@ def process_token_features(  # noqa: C901, PLR0915, PLR0912
         bond_type = token_bond["type"]
         if bond_type == covalent_type:
             explicit_pairs.append((token_1, token_2))
+        elif token_1 == token_2:
+            ordinary_diagonals.setdefault(token_1, []).append(int(bond_type))
         bonds_type[token_1, token_2] = bond_type
         bonds_type[token_2, token_1] = bond_type
+
+    for index, label in verified_component_diagonals(data, ordinary_diagonals):
+        bonds_type[index, index] = label
 
     # Reapply explicit connections after ordinary rows have been projected.
     # Multiple atom bonds can map to the same token pair, including a diagonal.

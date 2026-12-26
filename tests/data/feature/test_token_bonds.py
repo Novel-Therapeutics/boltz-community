@@ -107,6 +107,8 @@ def test_explicit_links_win_after_parser_and_tokenizer(tmp_path):
 def test_ordinary_last_write_with_crop_and_padding(tmp_path, reverse):
     """Keep the last ordinary type on a diagonal and a reversed token pair."""
     data = Boltz2Tokenizer().tokenize(_linked_inputs(tmp_path)[0])
+    # Exercise the legacy fallback with a component outside the verified table.
+    data.tokens["res_name"][0] = "UNK"
     rows = [(0, 0, SINGLE), (0, 0, DOUBLE), (3, 1, DOUBLE), (1, 3, SINGLE)]
     if reverse:
         rows.reverse()

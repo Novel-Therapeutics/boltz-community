@@ -69,16 +69,57 @@ parsing already appends explicit links after ordinary bonds. The correction
 protects reordered and externally constructed bond rows too.
 
 This uses the explicit-versus-ordinary distinction from ZhiyuanChen's
-[upstream PR #763](https://github.com/jwohlwend/boltz/pull/763). Ordinary
-rows, including ordinary token diagonals, retain their last-write projection.
+[upstream PR #763](https://github.com/jwohlwend/boltz/pull/763).
+Ordinary bonds between different tokens retain their last-write projection.
 The binary token-bond feature continues to record pair presence.
+
+### Verified modified-polymer diagonals
+
+`component-bond-labels-v1` preserves the historical Boltz-2 label for an
+ordinary token diagonal when a modified polymer matches the frozen reference.
+The match uses the component code, retained atom names and complete internal
+typed edge set. Atom and bond row order, endpoint orientation and identical
+duplicate edges can vary. The projected ordinary rows must still account for
+all distinct edges by type. Explicit covalent links take precedence.
+
+Unknown components, unsupported variants, incomplete or inconsistent graphs
+and partial callers retain the legacy last-write label, which can vary with
+row order. For example, an isolated residue with an extra leaving atom has a
+different retained graph. The keys cover atom names and bond types.
+They omit formal charge and stereochemistry.
+
+The table covers these 63 component codes in v1.
+
+```text
+23G 2AD 48V 4CF 4FW 4L0 4OG 56A 5CM 5IU 5PG 8FG A23 ACE BP5 BRU CAF CCC CGU CME
+CSD CSO CSX CY3 DAL DCZ DMG DSE DSN DVA FME G5J G7M GDP GTP HIC HP9 HYP IAS IYR
+L2B LED MEN MHS MLY MLZ MVA NLE OSE PCA PHD PHI PTR PX1 SAR SCH SEP SMC SNN TPO
+TYI U37 UCL
+```
+
+The codes come from the 100-assembly CPU reference panel. Each label is the
+last ordinary label in the distributed Boltz-2 molecule's bond order after
+removing hydrogen and leaving atoms. The provenance applies to the distributed
+snapshot. A new table version requires a new correction ID.
+
+Run the generator in check mode to reproduce the table from the matching local
+molecule files.
+
+```sh
+PYTHONPATH=src python scripts/generate_component_bond_labels.py /path/to/mols --check
+```
+
+The generator checks the sorted manifest of component codes and file digests
+against SHA-256 `46a34c66157dc611e32d393e172a9d3eddb96ef8280a8d260fe6466e0dae4122`
+before decoding the files. The featurizer uses the generated Python table and
+does not read the molecule files for this correction.
 
 Native Boltz-2 and all integrated engine modes use this projection for structure
 and affinity inputs. Native training uses it as well. The engine contract records
-`explicit-token-links-v1` and verifies the changed source. Record the new source
-identity in prediction manifests even for inputs with identical feature tensors.
-Historical receipts retain their original source identity and cannot be reused
-as corrected-source predictions.
+both `explicit-token-links-v1` and `component-bond-labels-v1` and verifies the
+sources. Record the new source identity in prediction manifests even for inputs
+with identical feature tensors. Historical receipts retain their original source
+identity and cannot be reused as corrected-source predictions.
 
 ## Compatibility boundary and tradeoffs
 
@@ -399,7 +440,7 @@ for the supported contract, receipts and limits.
 
 The fork source inventory includes these native additions. Immutable original
 reference files and numerical hashes remain retained, together with the
-`msa-deletions-v1`, `csv-sequence-text-v1` and `explicit-token-links-v1`
-corrections. Historical source/runtime receipts remain evidence for their
+`msa-deletions-v1`, `csv-sequence-text-v1`, `explicit-token-links-v1` and
+`component-bond-labels-v1` corrections. Historical source/runtime receipts remain evidence for their
 original implementation. Validate record-v1 and corrected-source behavior with
 receipts from the corresponding source and runtime.
