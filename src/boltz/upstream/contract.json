@@ -216,7 +216,7 @@
     "data/msa/mmseqs2.py": "99bf63ae7dbf1c283e0301c943f9e86490d02459efbe7d9b135b37a3a74bae0c",
     "data/pad.py": "3b808638e7394f016eb9678fee12a330822c96375f2e3f9526d5d07955c5c7cb",
     "data/parse/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "data/parse/_mmcif.py": "68f944d523d1c102623f9f42e3801951102605a327c67d0b91adaa9cd5b58fa9",
+    "data/parse/_mmcif.py": "30265963427914aff1361e9e36f638126b8456b638b276c1889ffa105bb4ddef",
     "data/parse/a3m.py": "f1e9b0b60e12ff17aa5cdf95a4ba2f1cfbaa7551f134f4e06ffab414752f7380",
     "data/parse/csv.py": "e69f145e230ca35e2ed55cbb6442d49468eff33b8036dcc5bacbeb42e05cb78e",
     "data/parse/fasta.py": "6ebd5770ac46d8dae03ac7b35daa0f25c3b3d8e9f4c40a1ed262ce9d38ca41e8",

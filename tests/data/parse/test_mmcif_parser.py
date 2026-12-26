@@ -441,12 +441,14 @@ def test_recovered_polymer_keeps_modified_residue(tmp_path, cif_parser):
     path.write_text(
         _atom_cif(
             [
-                "ATOM C CA ALA A X 1 1 2 3",
-                "HETATM C CA MSE A X 2 4 5 6",
-                "HETATM SE SE MSE A X 2 7 8 9",
-                "ATOM C CA ALA A X 3 10 11 12",
-            ]
+                "ATOM C CA ALA A X 1 1 2 3 1",
+                "HETATM C CA MSE A X 2 4 5 6 1",
+                "HETATM SE SE MSE A X 2 7 8 9 1",
+                "ATOM C CA ALA A X 3 10 11 12 1",
+            ],
+            extra_tags=("label_entity_id",),
         )
+        + _DECLARED_POLYMER
     )
     # Build a named MET reference with no CCD assets.
     met = Chem.RWMol()
@@ -612,3 +614,158 @@ def test_inferred_entity_type_accepts_multiple_subchains_and_models(
             parsed.data.coords["coords"][start:stop][parsed.data.atoms["is_present"]],
             expected,
         )
+
+
+_DECLARED_POLYMER = "_entity.id 1\n_entity.type polymer\n"
+_DECLARED_PEPTIDE = (
+    _DECLARED_POLYMER
+    + "_entity_poly.entity_id 1\n_entity_poly.type 'polypeptide(L)'\n"
+    + "_struct_asym.id Prot\n_struct_asym.entity_id 1\n"
+)
+
+
+@pytest.mark.parametrize(
+    "reverse", [False, True], ids=["protein-first", "protein-last"]
+)
+def test_inferred_polymer_identity_needs_support_for_each_label(
+    tmp_path, cif_parser, reverse
+):
+    rows = [
+        "ATOM C CA ALA A Prot 1 2 3 4 1",
+        "HETATM ZN ZN ZN B Lig . 5 6 7 1",
+    ]
+    if reverse:
+        rows.reverse()
+    path = tmp_path / "unsupported-label.cif"
+    path.write_text(
+        _atom_cif(rows, extra_tags=("label_entity_id",)) + _DECLARED_POLYMER
+    )
+
+    with pytest.raises(
+        ValueError, match="no matching polymer type for entity '1'"
+    ) as error:
+        cif_parser(str(path), mols={"ALA": _make_ala_mol(), "ZN": _make_ion_mol()})
+    assert str(path) in str(error.value)
+    assert "subchain 'Lig'" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("recovered_row", "reason", "label"),
+    [
+        ("HETATM ZN ZN ZN B Lig . 5 6 7 1", "no matching polymer type", "Lig"),
+        ("ATOM P P DA B Dna 1 5 6 7 1", "incompatible polymer types", "Dna"),
+    ],
+    ids=["unsupported-new-label", "contradictory-new-label"],
+)
+def test_declared_polymer_subtype_checks_new_membership(
+    tmp_path, cif_parser, recovered_row, reason, label
+):
+    path = tmp_path / "incomplete-asym.cif"
+    rows = ["ATOM C CA ALA A Prot 1 2 3 4 1", recovered_row]
+    path.write_text(
+        _atom_cif(rows, extra_tags=("label_entity_id",)) + _DECLARED_PEPTIDE
+    )
+
+    with pytest.raises(ValueError, match=f"{reason} for entity '1'") as error:
+        cif_parser(str(path), mols={"ALA": _make_ala_mol(), "ZN": _make_ion_mol()})
+    assert str(path) in str(error.value)
+    assert f"subchain '{label}'" in str(error.value)
+
+
+@pytest.mark.parametrize("entity_type", ["non-polymer", "branched"])
+def test_declared_nonpolymer_rejects_new_polymer_membership(
+    tmp_path, cif_parser, entity_type
+):
+    path = tmp_path / "incomplete-nonpolymer-asym.cif"
+    rows = [
+        "HETATM ZN ZN ZN B Lig . 5 6 7 1",
+        "ATOM C CA ALA A Prot 1 2 3 4 1",
+    ]
+    path.write_text(
+        _atom_cif(rows, extra_tags=("label_entity_id",))
+        + f"_entity.id 1\n_entity.type {entity_type}\n"
+        + "_struct_asym.id Lig\n_struct_asym.entity_id 1\n"
+    )
+
+    with pytest.raises(
+        ValueError, match="incompatible entity types for entity '1'"
+    ) as error:
+        cif_parser(str(path), mols={"ALA": _make_ala_mol(), "ZN": _make_ion_mol()})
+    assert str(path) in str(error.value)
+    assert "PeptideL polymer (subchain 'Prot')" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "sparse_first", [False, True], ids=["sparse-last", "sparse-first"]
+)
+def test_new_polymer_membership_can_get_support_from_any_model(
+    tmp_path, cif_parser, sparse_first
+):
+    from boltz.data import const
+
+    path = tmp_path / "supported-new-label.cif"
+    rows = []
+    for i, sparse in enumerate((sparse_first, not sparse_first), start=1):
+        group = "HETATM" if sparse else "ATOM"
+        rows.extend(
+            [
+                f"ATOM C CA ALA A Prot 1 1 2 {i} 1 {i}",
+                f"{group} C CA ALA B Copy 1 4 5 {i} 1 {i}",
+            ]
+        )
+    path.write_text(
+        _atom_cif(rows, extra_tags=("label_entity_id", "pdbx_PDB_model_num"))
+        + _DECLARED_PEPTIDE
+    )
+
+    with pytest.warns(UserWarning, match="observed residues"):
+        parsed = cif_parser(str(path), mols={"ALA": _make_ala_mol()})
+
+    assert parsed.sequences == {"Prot": "A", "Copy": "A"}
+    assert parsed.data.chains["name"].tolist() == ["Prot", "Copy"]
+    assert (
+        parsed.data.chains["mol_type"].tolist() == [const.chain_type_ids["PROTEIN"]] * 2
+    )
+    assert parsed.data.chains["entity_id"].tolist() == [0, 0]
+    assert len(parsed.data.ensemble) == 2
+
+
+@pytest.mark.parametrize(
+    "reverse", [False, True], ids=["protein-first", "protein-last"]
+)
+@pytest.mark.parametrize(
+    "numbered", [False, True], ids=["unnumbered-ion", "numbered-ion"]
+)
+def test_declared_polymer_rejects_mixed_subchain(
+    tmp_path, cif_parser, reverse, numbered
+):
+    polymer_number = 2 if numbered and reverse else 1
+    ion_number = (1 if reverse else 2) if numbered else "."
+    rows = [
+        f"ATOM C CA ALA A Prot {polymer_number} 2 3 4 1",
+        f"HETATM ZN ZN ZN A Prot {ion_number} 5 6 7 1",
+    ]
+    if reverse:
+        rows.reverse()
+    path = tmp_path / "mixed-polymer-label.cif"
+    path.write_text(
+        _atom_cif(rows, extra_tags=("label_entity_id",)) + _DECLARED_POLYMER
+    )
+
+    with pytest.raises(ValueError, match="both polymer and nonpolymer") as error:
+        cif_parser(str(path), mols={"ALA": _make_ala_mol(), "ZN": _make_ion_mol()})
+    assert str(path) in str(error.value)
+    assert "subchain 'Prot'" in str(error.value)
+
+
+def test_declared_polymer_without_any_subtype_evidence_still_skips_label(
+    tmp_path, cif_parser
+):
+    path = tmp_path / "untyped-polymer.cif"
+    path.write_text(
+        _atom_cif(["HETATM ZN ZN ZN B Lig . 5 6 7 1"], extra_tags=("label_entity_id",))
+        + _DECLARED_POLYMER
+    )
+
+    with pytest.raises(ValueError, match="^No chains parsed!$"):
+        cif_parser(str(path), mols={"ZN": _make_ion_mol()})

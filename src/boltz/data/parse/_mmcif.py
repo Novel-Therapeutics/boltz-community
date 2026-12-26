@@ -142,42 +142,81 @@ def _check_unnumbered_atoms(structure: gemmi.Structure, path: str) -> None:
                     raise ValueError(msg)
 
 
+def _check_nonpolymer_membership(
+    entity: gemmi.Entity, span: gemmi.ResidueSpan, path: str
+) -> None:
+    """Check new memberships before declared types can hide polymer evidence."""
+    if entity.entity_type not in {
+        gemmi.EntityType.NonPolymer,
+        gemmi.EntityType.Branched,
+    }:
+        return
+    if not any(len(residue) for residue in span):
+        return
+    subtype = span.check_polymer_type()
+    if subtype != gemmi.PolymerType.Unknown:
+        msg = (
+            f"CIF file {path} has incompatible entity types "
+            f"for entity {entity.name!r}: {entity.entity_type.name} and "
+            f"{subtype.name} polymer (subchain {span.subchain_id()!r}); "
+            "supply separate label_entity_id values"
+        )
+        raise ValueError(msg)
+
+
 def _infer_residue_types(
     spans: list[gemmi.ResidueSpan],
     entities: dict[str, gemmi.Entity],
     memberships: dict[str, str],
+    path: str,
 ) -> None:
-    """Keep declared types and let Gemmi classify unresolved subchains separately."""
+    """Validate declared types and classify unresolved subchains with Gemmi."""
     unknown = gemmi.EntityType.Unknown
-    unresolved = []
+    polymer = gemmi.EntityType.Polymer
+    to_classify = []
     for span in spans:
         name = memberships.get(span.subchain_id()) or span[0].entity_id
         entity = entities.get(name)
         if entity is None or entity.entity_type == unknown:
             if entity is None or not entity.full_sequence:
-                unresolved.append(span)
+                to_classify.append((span, unknown))
                 continue
-            entity.entity_type = gemmi.EntityType.Polymer
+            entity.entity_type = polymer
+        if entity.entity_type == polymer:
+            to_classify.append((span, polymer))
+            continue
+        _check_nonpolymer_membership(entity, span, path)
         for residue in span:
             residue.entity_type = entity.entity_type
 
-    if not unresolved:
+    if not to_classify:
         return
 
+    _classify_subchains(to_classify, path)
+
+
+def _classify_subchains(
+    subchains: list[tuple[gemmi.ResidueSpan, gemmi.EntityType]], path: str
+) -> None:
     # Gemmi infers one polymer per author chain. An author chain can contain
-    # several deposited label subchains (e.g. a ligand followed by a polymer).
+    # several label subchains. Type each affected subchain in isolation so its
+    # own evidence survives, including a mixed span under a declared polymer.
     model = gemmi.Model(1)
-    for index, span in enumerate(unresolved):
+    for index, (span, _) in enumerate(subchains):
         chain = gemmi.Chain(str(index))
         for residue in span:
             chain.add_residue(residue)
         model.add_chain(chain)
     inference = gemmi.Structure()
     inference.add_model(model)
-    inference.add_entity_types()
-    for span, chain in zip(unresolved, inference[0], strict=True):
+    inference.add_entity_types(overwrite=True)
+    for (span, declared), chain in zip(subchains, inference[0], strict=True):
+        if declared == gemmi.EntityType.Polymer:
+            _inferred_entity_type(chain.whole(), path)
         for residue, typed in zip(span, chain, strict=True):
-            residue.entity_type = typed.entity_type
+            residue.entity_type = (
+                typed.entity_type if declared == gemmi.EntityType.Unknown else declared
+            )
 
 
 def _infer_subchain_ids(structure: gemmi.Structure) -> None:
@@ -206,49 +245,74 @@ def _infer_subchain_ids(structure: gemmi.Structure) -> None:
 def _inferred_entity_type(span: gemmi.ResidueSpan, path: str) -> gemmi.EntityType:
     """Check that a subchain does not contain separate polymer and ligand residues."""
     types = [residue.entity_type for residue in span if len(residue)]
-    if gemmi.EntityType.Polymer in types and any(
+    if gemmi.EntityType.Polymer not in types:
+        return types[0] if types else gemmi.EntityType.Unknown
+
+    # Gemmi's chain heuristic can include a buffer ion in a polymer depending
+    # on row order and numbering. Its tabulated buffer class still identifies
+    # those HETATM components independently of the inferred chain type.
+    has_nonpolymer = any(
         kind in {gemmi.EntityType.NonPolymer, gemmi.EntityType.Branched}
         for kind in types
+    )
+    has_buffer = any(
+        len(residue)
+        and residue.het_flag == "H"
+        and gemmi.find_tabulated_residue(residue.name).kind == gemmi.ResidueKind.BUF
+        for residue in span
+    )
+    if has_nonpolymer or (
+        has_buffer and span.check_polymer_type() != gemmi.PolymerType.Unknown
     ):
         msg = (
             f"CIF file {path} has both polymer and nonpolymer residues in "
             f"subchain {span.subchain_id()!r}; supply separate label_asym_id values"
         )
         raise ValueError(msg)
-    return types[0] if types else gemmi.EntityType.Unknown
+    return gemmi.EntityType.Polymer
 
 
-def _merge_inferred_types(
-    entity: gemmi.Entity,
-    span: gemmi.ResidueSpan,
-    infer_polymer_type: bool,
-    path: str,
+def _merge_inferred_entity_type(
+    entity: gemmi.Entity, inferred: gemmi.EntityType, label: str, path: str
 ) -> None:
-    """Combine concrete type evidence for one recovered entity."""
-    inferred = _inferred_entity_type(span, path)
-    unknown_entity = gemmi.EntityType.Unknown
-    if entity.entity_type == unknown_entity:
+    """Combine concrete entity type evidence across recovered subchains."""
+    unknown = gemmi.EntityType.Unknown
+    if entity.entity_type == unknown:
         entity.entity_type = inferred
-    elif inferred != unknown_entity and inferred != entity.entity_type:
+    elif inferred != unknown and inferred != entity.entity_type:
         msg = (
             f"CIF file {path} has incompatible entity types "
-            f"for entity {entity.name!r}: "
-            f"{entity.entity_type.name} and {inferred.name} "
-            f"(subchain {span.subchain_id()!r})"
+            f"for entity {entity.name!r}: {entity.entity_type.name} and "
+            f"{inferred.name} (subchain {label!r})"
         )
         raise ValueError(msg)
 
-    if infer_polymer_type and inferred == gemmi.EntityType.Polymer:
-        subtype = span.check_polymer_type()
-        unknown_polymer = gemmi.PolymerType.Unknown
-        if entity.polymer_type == unknown_polymer:
-            entity.polymer_type = subtype
-        elif subtype != unknown_polymer and subtype != entity.polymer_type:
+
+def _check_polymer_support(
+    support: dict[str, set[gemmi.PolymerType]],
+    entities: dict[str, gemmi.Entity],
+    memberships: dict[str, str],
+    path: str,
+) -> None:
+    """Require evidence in at least one model for each recovered polymer label."""
+    for label, subtypes in support.items():
+        entity = entities[memberships[label]]
+        expected = entity.polymer_type
+        if expected == gemmi.PolymerType.Unknown:
+            continue
+        incompatible = sorted(kind.name for kind in subtypes if kind != expected)
+        if incompatible:
             msg = (
                 f"CIF file {path} has incompatible polymer types "
-                f"for entity {entity.name!r}: "
-                f"{entity.polymer_type.name} and {subtype.name} "
-                f"(subchain {span.subchain_id()!r})"
+                f"for entity {entity.name!r}: {expected.name} and "
+                f"{', '.join(incompatible)} (subchain {label!r})"
+            )
+            raise ValueError(msg)
+        if expected not in subtypes:
+            msg = (
+                f"CIF file {path} has no matching polymer type for entity "
+                f"{entity.name!r} (subchain {label!r}, expected {expected.name}); "
+                "supply separate label_entity_id values"
             )
             raise ValueError(msg)
 
@@ -266,11 +330,6 @@ def _recover_entities(  # noqa: C901, PLR0912
     unknown = gemmi.EntityType.Unknown
     polymer = gemmi.EntityType.Polymer
     unknown_polymer = gemmi.PolymerType.Unknown
-    declared_polymer_types = {
-        name
-        for name, entity in entities.items()
-        if entity.polymer_type != unknown_polymer
-    }
     complete = {
         label
         for label, name in memberships.items()
@@ -300,7 +359,7 @@ def _recover_entities(  # noqa: C901, PLR0912
             memberships.setdefault(label, span[0].entity_id)
 
     incomplete = [span for span in spans if span.subchain_id() not in complete]
-    _infer_residue_types(incomplete, entities, memberships)
+    _infer_residue_types(incomplete, entities, memberships, path)
     if any(not span.subchain_id() for span in spans):
         _infer_subchain_ids(structure)
         spans = [span for model in structure for span in model.subchains()]
@@ -309,6 +368,7 @@ def _recover_entities(  # noqa: C901, PLR0912
         entities.keys() | memberships.values() | {span[0].entity_id for span in spans}
     )
     new_entities = []
+    polymer_support: dict[str, set[gemmi.PolymerType]] = {}
     for span in spans:
         label = span.subchain_id()
         if label in complete:
@@ -326,10 +386,21 @@ def _recover_entities(  # noqa: C901, PLR0912
             entity = gemmi.Entity(name)
             entities[name] = entity
             new_entities.append(entity)
-        _merge_inferred_types(entity, span, name not in declared_polymer_types, path)
+        inferred = _inferred_entity_type(span, path)
+        _merge_inferred_entity_type(entity, inferred, label, path)
+        if inferred == polymer:
+            # The complete labels were skipped above. Each recovered polymer
+            # label needs its own evidence, even when the subtype is declared.
+            evidence = polymer_support.setdefault(label, set())
+            subtype = span.check_polymer_type()
+            if subtype != unknown_polymer:
+                evidence.add(subtype)
+                if entity.polymer_type == unknown_polymer:
+                    entity.polymer_type = subtype
         if label not in entity.subchains:
             entity.subchains = [*entity.subchains, label]
 
+    _check_polymer_support(polymer_support, entities, memberships, path)
     # Append only after the existing entity references above are no longer used.
     structure.entities.extend(new_entities)
     return True
