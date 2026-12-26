@@ -5,8 +5,11 @@ import warnings
 import gemmi
 
 
-def _no_models(path: str) -> ValueError:
-    return ValueError(f"CIF file {path} contains no models")
+class _NoModelsError(ValueError):
+    """The source has no usable coordinate models."""
+
+    def __init__(self, path: str, file_format: str = "CIF") -> None:
+        super().__init__(f"{file_format} file {path} contains no models")
 
 
 def _supply_atom_site_columns(block: gemmi.cif.Block, row_count: int) -> bool:
@@ -212,7 +215,42 @@ def _inferred_entity_type(span: gemmi.ResidueSpan, path: str) -> gemmi.EntityTyp
             f"subchain {span.subchain_id()!r}; supply separate label_asym_id values"
         )
         raise ValueError(msg)
-    return types[0] if types else span[0].entity_type
+    return types[0] if types else gemmi.EntityType.Unknown
+
+
+def _merge_inferred_types(
+    entity: gemmi.Entity,
+    span: gemmi.ResidueSpan,
+    infer_polymer_type: bool,
+    path: str,
+) -> None:
+    """Combine concrete type evidence for one recovered entity."""
+    inferred = _inferred_entity_type(span, path)
+    unknown_entity = gemmi.EntityType.Unknown
+    if entity.entity_type == unknown_entity:
+        entity.entity_type = inferred
+    elif inferred != unknown_entity and inferred != entity.entity_type:
+        msg = (
+            f"CIF file {path} has incompatible entity types "
+            f"for entity {entity.name!r}: "
+            f"{entity.entity_type.name} and {inferred.name} "
+            f"(subchain {span.subchain_id()!r})"
+        )
+        raise ValueError(msg)
+
+    if infer_polymer_type and inferred == gemmi.EntityType.Polymer:
+        subtype = span.check_polymer_type()
+        unknown_polymer = gemmi.PolymerType.Unknown
+        if entity.polymer_type == unknown_polymer:
+            entity.polymer_type = subtype
+        elif subtype != unknown_polymer and subtype != entity.polymer_type:
+            msg = (
+                f"CIF file {path} has incompatible polymer types "
+                f"for entity {entity.name!r}: "
+                f"{entity.polymer_type.name} and {subtype.name} "
+                f"(subchain {span.subchain_id()!r})"
+            )
+            raise ValueError(msg)
 
 
 def _recover_entities(  # noqa: C901, PLR0912
@@ -228,6 +266,11 @@ def _recover_entities(  # noqa: C901, PLR0912
     unknown = gemmi.EntityType.Unknown
     polymer = gemmi.EntityType.Polymer
     unknown_polymer = gemmi.PolymerType.Unknown
+    declared_polymer_types = {
+        name
+        for name, entity in entities.items()
+        if entity.polymer_type != unknown_polymer
+    }
     complete = {
         label
         for label, name in memberships.items()
@@ -270,7 +313,6 @@ def _recover_entities(  # noqa: C901, PLR0912
         label = span.subchain_id()
         if label in complete:
             continue
-        inferred_type = _inferred_entity_type(span, path)
         name = memberships.get(label) or span[0].entity_id
         if not name:
             name = f"inferred:{label}"
@@ -284,10 +326,7 @@ def _recover_entities(  # noqa: C901, PLR0912
             entity = gemmi.Entity(name)
             entities[name] = entity
             new_entities.append(entity)
-        if entity.entity_type == unknown:
-            entity.entity_type = inferred_type
-        if entity.entity_type == polymer and entity.polymer_type == unknown_polymer:
-            entity.polymer_type = span.check_polymer_type()
+        _merge_inferred_types(entity, span, name not in declared_polymer_types, path)
         if label not in entity.subchains:
             entity.subchains = [*entity.subchains, label]
 
@@ -306,19 +345,19 @@ def _prepare_mmcif(
         if len(coordinates):
             break
     else:
-        raise _no_models(path)
+        raise _NoModelsError(path)
 
     supplied_columns = _supply_atom_site_columns(block, len(coordinates))
     asym_entities, supplied_entities = _supply_entity_records(block)
     structure = gemmi.make_structure_from_block(block)
     if not len(structure):
-        raise _no_models(path)
+        raise _NoModelsError(path)
 
     structure.merge_chain_parts()
     structure.remove_waters()
     structure.remove_hydrogens()
     if structure[0].count_atom_sites() == 0:
-        raise _no_models(path)
+        raise _NoModelsError(path)
 
     recovered_entities = _recover_entities(structure, asym_entities, path)
     if supplied_columns or supplied_entities or recovered_entities:
@@ -333,7 +372,7 @@ def _prepare_mmcif(
             structure.assemblies[0].name, how=gemmi.HowToNameCopiedChain.AddNumber
         )
     if not len(structure) or structure[0].count_atom_sites() == 0:
-        raise _no_models(path)
+        raise _NoModelsError(path)
 
     return block, structure
 

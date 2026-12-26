@@ -242,7 +242,7 @@ END
         assert len(parsed.data.residues) == 1
 
 
-def _atom_cif(rows, *, include_label=True, include_alt=False):
+def _atom_cif(rows, *, include_label=True, include_alt=False, extra_tags=()):
     """Build small PyMOL-style coordinate loops with no entity category."""
     tags = [
         "group_PDB",
@@ -256,7 +256,7 @@ def _atom_cif(rows, *, include_label=True, include_alt=False):
     tags.append("label_seq_id")
     if include_alt:
         tags.append("label_alt_id")
-    tags += ["Cartn_x", "Cartn_y", "Cartn_z"]
+    tags += ["Cartn_x", "Cartn_y", "Cartn_z", *extra_tags]
     return (
         "data_coordinates\n_refine.ls_d_res_high 2.25\nloop_\n"
         + "\n".join(f"_atom_site.{tag}" for tag in tags)
@@ -388,7 +388,16 @@ def test_ambiguous_metadata_has_path_and_remedy(
     assert str(path) in str(error.value)
 
 
-@pytest.mark.parametrize("contents", ["", "HEADER    EMPTY TEMPLATE\nEND\n"])
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "",
+        "HEADER    EMPTY TEMPLATE\nEND\n",
+        "HETATM    1  O   HOH A   1       0.000   0.000   0.000  1.00 20.00           O\n",
+        "ATOM      1  H   ALA A   1       0.000   0.000   0.000  1.00 20.00           H\n",
+    ],
+    ids=["empty", "header", "water", "hydrogen"],
+)
 def test_empty_pdb_has_original_source_path(tmp_path, contents):
     from boltz.data.parse.pdb import parse_pdb
 
@@ -396,7 +405,33 @@ def test_empty_pdb_has_original_source_path(tmp_path, contents):
     path.write_text(contents)
     with pytest.raises(ValueError, match="contains no models") as error:
         parse_pdb(str(path))
-    assert str(path) in str(error.value)
+    assert str(error.value) == f"PDB file {path} contains no models"
+
+
+def test_empty_pdb_assembly_has_original_source_path(tmp_path):
+    from boltz.data.parse.pdb import parse_pdb
+
+    path = tmp_path / "empty-assembly.pdb"
+    path.write_text("""\
+REMARK 350 BIOMOLECULE: 1
+REMARK 350 APPLY THE FOLLOWING TO CHAINS: B
+REMARK 350   BIOMT1   1  1.000000  0.000000  0.000000        0.00000
+REMARK 350   BIOMT2   1  0.000000  1.000000  0.000000        0.00000
+REMARK 350   BIOMT3   1  0.000000  0.000000  1.000000        0.00000
+SEQRES   1 A    1  ALA
+SEQRES   1 B    1  ALA
+ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C
+TER
+ATOM      2  H   ALA B   1       1.000   0.000   0.000  1.00 20.00           H
+TER
+END
+""")
+    mols = {"ALA": _make_ala_mol()}
+    parsed = parse_pdb(str(path), mols=mols, use_assembly=False)
+    assert parsed.data.atoms["is_present"].sum() == 1
+    with pytest.raises(ValueError, match="contains no models") as error:
+        parse_pdb(str(path), mols=mols)
+    assert str(error.value) == f"PDB file {path} contains no models"
 
 
 def test_recovered_polymer_keeps_modified_residue(tmp_path, cif_parser):
@@ -510,3 +545,70 @@ def test_empty_assembly_has_source_path(tmp_path, cif_parser):
     with pytest.raises(ValueError, match="contains no models") as error:
         cif_parser(str(path), mols={"ALA": _make_ala_mol()})
     assert str(path) in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "reverse", [False, True], ids=["protein-first", "protein-last"]
+)
+@pytest.mark.parametrize(
+    ("second_row", "kind", "second_type"),
+    [
+        ("HETATM ZN ZN ZN B Lig . 5 6 7 1", "entity", "NonPolymer"),
+        ("ATOM P P DA B Dna 1 5 6 7 1", "polymer", "Dna"),
+    ],
+    ids=["polymer-ligand", "peptide-dna"],
+)
+def test_incompatible_inferred_types_with_shared_entity_id(
+    tmp_path, cif_parser, reverse, second_row, kind, second_type
+):
+    rows = ["ATOM C CA ALA A Prot 1 2 3 4 1", second_row]
+    if reverse:
+        rows.reverse()
+    path = tmp_path / "conflicting-entity.cif"
+    path.write_text(_atom_cif(rows, extra_tags=("label_entity_id",)))
+
+    with pytest.raises(
+        ValueError, match=f"incompatible {kind} types for entity '1'"
+    ) as error:
+        cif_parser(str(path), mols={"ALA": _make_ala_mol(), "ZN": _make_ion_mol()})
+    assert str(path) in str(error.value)
+    assert second_type in str(error.value)
+
+
+@pytest.mark.parametrize("sparse", [False, True], ids=["inferred", "sparse-model"])
+def test_inferred_entity_type_accepts_multiple_subchains_and_models(
+    tmp_path, cif_parser, sparse
+):
+    path = tmp_path / "shared-entity.cif"
+    model_two_group = "HETATM" if sparse else "ATOM"
+    declaration = "_entity.id 1\n_entity.type polymer\n" if sparse else ""
+    path.write_text(
+        _atom_cif(
+            [
+                "ATOM C CA ALA A A 1 1 2 3 1 1",
+                "ATOM C CA ALA B B 1 4 5 6 1 1",
+                f"{model_two_group} C CA ALA A A 1 7 8 9 1 2",
+                f"{model_two_group} C CA ALA B B 1 10 11 12 1 2",
+            ],
+            extra_tags=("label_entity_id", "pdbx_PDB_model_num"),
+        )
+        + declaration
+    )
+
+    with pytest.warns(UserWarning, match="observed residues"):
+        parsed = cif_parser(str(path), mols={"ALA": _make_ala_mol()})
+
+    assert parsed.sequences == {"A": "A", "B": "A"}
+    assert parsed.data.chains["entity_id"].tolist() == [0, 0]
+    assert len(parsed.data.ensemble) == 2
+    for ensemble, expected in zip(
+        parsed.data.ensemble,
+        ([[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [10, 11, 12]]),
+        strict=True,
+    ):
+        start = ensemble["atom_coord_idx"]
+        stop = start + ensemble["atom_num"]
+        np.testing.assert_allclose(
+            parsed.data.coords["coords"][start:stop][parsed.data.atoms["is_present"]],
+            expected,
+        )
