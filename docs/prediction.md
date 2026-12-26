@@ -105,6 +105,29 @@ The 2.15.3 release updates package and source-contract metadata after these
 runs. Exactness across other hardware, runtimes, precision or sampling shapes
 and settings remains unqualified. [PR #57 qualification report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#validation-only-amendment--final-qualification-passed)
 
+### Evaluating Boltz-2 token bonds
+
+Existing predictions keep the legacy projection. Multiple atom bonds can map
+to the same token pair, especially within a modified residue. The last row
+sets the type and can mask an explicit link ([upstream #762](https://github.com/jwohlwend/boltz/issues/762)).
+
+For feature evaluation only, pass `corrected_token_bonds=True` to
+`Boltz2Featurizer.process` or `process_token_features`. There is no CLI or engine
+switch. This fork adapts [ZhiyuanChen's upstream PR #763](https://github.com/jwohlwend/boltz/pull/763)
+by dropping ordinary same-token bonds from both `token_bonds` and `type_bonds`.
+Explicit covalent links take precedence on every pair, including the diagonal
+and overlapping ligand bonds. Other inter-token bonds retain their types.
+Conflicting ordinary types on an inter-token pair without an explicit link
+raise `ValueError` in this mode. Check for such inputs before any rollout.
+Atom, token and template bond records stay intact.
+
+Checkpoints can use both planes, including the embedding for type zero.
+Feature checks alone cannot establish prediction quality. Changing the default
+requires a matched scientific evaluation. Record the policy and actual source
+hashes for any such evaluation. The fork source hash changes even for the
+legacy default. Preserve historical receipts and verify compatibility before
+reusing results or scheduling new work.
+
 ### Receipts and interrupted runs
 
 `record-v1` owns only `boltz_results_<input-stem>` under `--out_dir`. Distinct result

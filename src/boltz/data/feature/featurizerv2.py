@@ -1,7 +1,8 @@
 import math
 import warnings
 from typing import Optional
-from collections import deque
+from collections import defaultdict, deque
+from collections.abc import Iterator
 import numba
 import numpy as np
 import numpy.typing as npt
@@ -724,6 +725,28 @@ def get_range_bin(value: float, range_dict: dict[tuple[float, float], int], defa
     return default
 
 
+def _corrected_token_bonds(bonds: np.ndarray) -> Iterator[np.void]:
+    """Select one row per unordered token pair for the two bond features."""
+    covalent = const.bond_type_ids["COVALENT"] + 1  # Token type 0 means no bond.
+    by_pair = defaultdict(dict)
+    for bond in bonds:
+        a, b, kind = bond["token_1"], bond["token_2"], bond["type"]
+        if a == b and kind != covalent:
+            continue
+        pair = (a, b) if a <= b else (b, a)
+        by_pair[pair][kind] = bond
+
+    # Check conflicts only after seeing every possible explicit connection.
+    for (a, b), rows in by_pair.items():
+        if covalent in rows:
+            yield rows[covalent]
+        elif len(rows) == 1:
+            yield next(iter(rows.values()))
+        else:
+            msg = f"Conflicting bond types for token pair ({a}, {b})"
+            raise ValueError(msg)
+
+
 def process_token_features(  # noqa: C901, PLR0915, PLR0912
     data: Tokenized,
     random: np.random.Generator,
@@ -742,6 +765,8 @@ def process_token_features(  # noqa: C901, PLR0915, PLR0912
         list[tuple[tuple[int, int], tuple[int, int], float]]
     ] = False,
     override_method: Optional[str] = None,
+    *,
+    corrected_token_bonds: bool = False,
 ) -> dict[str, Tensor]:
     """Get the token features.
 
@@ -751,6 +776,8 @@ def process_token_features(  # noqa: C901, PLR0915, PLR0912
         The input data to the model.
     max_tokens : int
         The maximum number of tokens.
+    corrected_token_bonds : bool, optional
+        For evaluation only, omit ordinary self-edges and prefer explicit links.
 
     Returns
     -------
@@ -761,6 +788,8 @@ def process_token_features(  # noqa: C901, PLR0915, PLR0912
     # Token data
     token_data = data.tokens
     token_bonds = data.bonds
+    if corrected_token_bonds:
+        token_bonds = _corrected_token_bonds(token_bonds)
 
     # Token core features
     token_index = torch.arange(len(token_data), dtype=torch.long)
@@ -2595,6 +2624,8 @@ class Boltz2Featurizer:
             list[tuple[tuple[int, int], tuple[int, int], float]]
         ] = None,
         compute_affinity: bool = False,
+        *,
+        corrected_token_bonds: bool = False,
     ) -> dict[str, Tensor]:
         """Compute features.
 
@@ -2610,6 +2641,8 @@ class Boltz2Featurizer:
             The maximum number of atoms
         max_seqs : int, optional
             The maximum number of sequences.
+        corrected_token_bonds : bool, optional
+            Opt into the evaluation-only projection in process_token_features.
 
         Returns
         -------
@@ -2650,6 +2683,7 @@ class Boltz2Featurizer:
             override_method=override_method,
             inference_pocket_constraints=inference_pocket_constraints,
             inference_contact_constraints=inference_contact_constraints,
+            corrected_token_bonds=corrected_token_bonds,
         )
 
         # Compute atom features
