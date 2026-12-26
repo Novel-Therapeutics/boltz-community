@@ -4,6 +4,7 @@ from typing import Optional
 import gemmi
 from rdkit.Chem.rdchem import Mol
 
+from boltz.data.parse._mmcif import _NoModelsError
 from boltz.data.parse.mmcif import ParsedStructure, parse_mmcif
 
 
@@ -14,9 +15,12 @@ def parse_pdb(
     use_assembly: bool = True,
     compute_interfaces: bool = True,
 ) -> ParsedStructure:
+    structure = gemmi.read_structure(str(path))
+    if not len(structure) or structure[0].count_atom_sites() == 0:
+        raise _NoModelsError(path, "PDB")
+
     with NamedTemporaryFile(suffix=".cif") as tmp_cif_file:
         tmp_cif_path = tmp_cif_file.name
-        structure = gemmi.read_structure(str(path))
         structure.setup_entities()
 
         subchain_counts, subchain_renaming = {}, {}
@@ -37,10 +41,14 @@ def parse_pdb(
         doc = structure.make_mmcif_document()
         doc.write_file(tmp_cif_path)
 
-        return parse_mmcif(
-            path=tmp_cif_path,
-            mols=mols,
-            moldir=moldir,
-            use_assembly=use_assembly,
-            compute_interfaces=compute_interfaces,
-        )
+        try:
+            return parse_mmcif(
+                path=tmp_cif_path,
+                mols=mols,
+                moldir=moldir,
+                use_assembly=use_assembly,
+                compute_interfaces=compute_interfaces,
+            )
+        except _NoModelsError:
+            # The temporary CIF disappears when this context exits.
+            raise _NoModelsError(path, "PDB") from None

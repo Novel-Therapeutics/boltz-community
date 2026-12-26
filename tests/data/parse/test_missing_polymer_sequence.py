@@ -154,3 +154,50 @@ def test_only_missing_chain_sequence_is_inferred(tmp_path, molecules):
         True,
     ]
     assert_model_coordinates(parsed, source)
+
+
+@pytest.mark.parametrize("variant", ["standard", "constraints"])
+@pytest.mark.parametrize(
+    "missing_category", ["_entity.", "_entity_poly.", "_struct_asym.", "_Entity.ID"]
+)
+def test_partial_entities_retain_deposited_sequence(
+    tmp_path, molecules, variant, missing_category
+):
+    from boltz.data.parse.mmcif_with_constraints import parse_mmcif as parse_constraints
+
+    source = make_structure(
+        {
+            "A": [("ALA", 1, " "), ("GLY", 3, " ")],
+            "B": [("ALA", 1, " "), ("GLY", 3, " ")],
+        },
+        full_sequences={"A": ["ALA", "SER", "GLY"], "B": ["ALA", "GLY"]},
+        models=2,
+    )
+    document = source.make_mmcif_document()
+    block = document.sole_block()
+    if missing_category == "_Entity.ID":
+        block.set_mmcif_category("_Entity.", {"ID": ["A"], "Type": ["polymer"]})
+    else:
+        block.find_mmcif_category(missing_category).erase()
+    path = tmp_path / "partial.cif"
+    document.write_file(str(path))
+
+    parser = parse_mmcif if variant == "standard" else parse_constraints
+    with warnings.catch_warnings(record=True) as emitted:
+        warnings.simplefilter("always")
+        parsed = parser(str(path), mols=molecules, use_assembly=False)
+
+    assert not [w for w in emitted if "observed residues" in str(w.message)]
+    assert parsed.sequences == {
+        source[0]["A"].get_polymer().subchain_id(): "ASG",
+        source[0]["B"].get_polymer().subchain_id(): "AG",
+    }
+    assert parsed.data.chains["entity_id"].tolist() == [0, 1]
+    assert parsed.data.residues["is_present"].tolist() == [
+        True,
+        False,
+        True,
+        True,
+        True,
+    ]
+    assert_model_coordinates(parsed, source)
