@@ -103,10 +103,43 @@ def test_explicit_links_win_after_parser_and_tokenizer(tmp_path):
     _assert_explicit_links(tmp_path)
 
 
+def test_ordinary_ace_label_survives_native_bond_order(tmp_path):
+    """Match the supported ACE graph through the schema and tokenizer."""
+    inputs, _ = _linked_inputs(tmp_path)
+    structure = inputs.structure
+    ordinary = structure.bonds[structure.bonds["type"] != COVALENT - 1]
+    for raw_rows, row_types in (
+        (ordinary, [SINGLE, DOUBLE]),
+        (ordinary[::-1], [DOUBLE, SINGLE]),
+    ):
+        data = Boltz2Tokenizer().tokenize(
+            replace(inputs, structure=replace(structure, bonds=raw_rows))
+        )
+        diagonal = (data.bonds["token_1"] == 0) & (data.bonds["token_2"] == 0)
+        assert data.bonds["type"][diagonal].tolist() == row_types
+        features = process_token_features(
+            data,
+            np.random.default_rng(7),
+            inference_pocket_constraints=None,
+            inference_contact_constraints=None,
+        )
+        _assert_planes(
+            features,
+            [
+                [SINGLE, 0, 0, 0],
+                [0, 0, SINGLE, 0],
+                [0, SINGLE, 0, DOUBLE],
+                [0, 0, DOUBLE, 0],
+            ],
+        )
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_ordinary_last_write_with_crop_and_padding(tmp_path, reverse):
     """Keep the last ordinary type on a diagonal and a reversed token pair."""
     data = Boltz2Tokenizer().tokenize(_linked_inputs(tmp_path)[0])
+    # Exercise the legacy fallback with a component outside the verified table.
+    data.tokens["res_name"][0] = "UNK"
     rows = [(0, 0, SINGLE), (0, 0, DOUBLE), (3, 1, DOUBLE), (1, 3, SINGLE)]
     if reverse:
         rows.reverse()
