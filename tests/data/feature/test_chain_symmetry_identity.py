@@ -1,4 +1,4 @@
-"""Regression tests for eligibility and identity in the bounded chain swap search."""
+"""Regressions for chain symmetry, crop indices, and covalent edges."""
 
 import itertools
 import random
@@ -209,6 +209,61 @@ def test_masked_chain_excluded_from_swaps_and_groups(
         torch.testing.assert_close(
             features["connections_edge_index"], torch.tensor([[1], [3]])
         )
+
+
+@pytest.mark.parametrize("reorder_chains", [False, True])
+def test_boltz2_connections_keep_covalent_bonds_inside_crop(
+    reorder_chains: bool,
+) -> None:
+    """Map both endpoints by original atom ID and preserve retained bond order."""
+    crop = _crop((0, 1, 2, 3), (2, 3, 2, 2), (1, 1, 3))
+    # Retain two one-atom residues and omit a third in the same chain.
+    crop.tokens["atom_num"][:2] = 1
+    crop.tokens["atom_idx"][1] = 3
+    crop.tokens["res_idx"][1:] = [1, 3]
+    crop.structure.mask[0] = False
+    crop.structure.bonds = np.array(
+        [
+            (11, 11, 0, 1, 2, 3, 1),  # Retained inter-residue bond to crop index 0.
+            (10, 13, 0, 3, 0, 8, 1),  # Masked chain at the first endpoint.
+            (13, 11, 3, 2, 8, 4, 1),  # Omitted residue at the second endpoint.
+            (13, 11, 3, 0, 7, 2, 1),  # Retained inter-chain bond to crop index 0.
+            (13, 13, 3, 3, 7, 8, 1),  # Same residue, even though both atoms are kept.
+            (12, 11, 0, 1, 5, 3, 1),  # Valid uncropped chain at the first endpoint.
+            (11, 13, 1, 3, 3, 8, 1),  # Another retained inter-chain bond.
+        ],
+        dtype=BondV2,
+    )
+
+    expected_backmap = [2.0, 3.0, 7.0, 8.0]
+    if reorder_chains:
+        order = [1, 3, 0, 2]
+        crop.structure.chains = crop.structure.chains[order]
+        crop.structure.mask = crop.structure.mask[order]
+        expected_backmap = [0.0, 1.0, 3.0, 4.0]
+
+    features = mol.get_chain_symmetries(crop)
+
+    torch.testing.assert_close(
+        features["crop_to_all_atom_map"], torch.tensor(expected_backmap)
+    )
+    torch.testing.assert_close(
+        features["connections_edge_index"], torch.tensor([[0, 2, 1], [1, 0, 3]])
+    )
+
+
+@pytest.mark.parametrize("with_bond", [False, True])
+def test_boltz2_connections_keep_empty_representation(with_bond: bool) -> None:
+    """Use the same empty tensor whether bonds are absent or all excluded."""
+    crop = _crop((0, 1), (2, 2), (0,))
+    if with_bond:
+        crop.structure.bonds = np.array([(10, 11, 0, 0, 1, 2, 1)], dtype=BondV2)
+
+    features = mol.get_chain_symmetries(crop)
+
+    torch.testing.assert_close(
+        features["connections_edge_index"], torch.empty((2, 0), dtype=torch.float64)
+    )
 
 
 def test_none_mask_keeps_all_chains_eligible(

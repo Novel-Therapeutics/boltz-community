@@ -534,31 +534,34 @@ def get_chain_symmetries(cropped, max_n_symmetries=100):
         new_atom_idx += atom_num
 
     all_coords = np.concatenate(all_coords, axis=0)
-    # Compute backmapping from token to all coords
+    # Map crop slots to packed coordinates and original bond atom IDs to crop slots.
     crop_to_all_atom_map = []
+    original_atom_to_crop_map = np.full(len(structure.atoms), -1, dtype=np.int64)
+    crop_atom_idx = 0
     for token in cropped.tokens:
         chain_idx = chain_asym_id.index(token["asym_id"])
-        start = (
-            chain_atom_idx[chain_idx] - original_atom_idx[chain_idx] + token["atom_idx"]
+        atom_idx, atom_num = token["atom_idx"], token["atom_num"]
+        start = chain_atom_idx[chain_idx] - original_atom_idx[chain_idx] + atom_idx
+        crop_to_all_atom_map.append(np.arange(start, start + atom_num))
+        original_atom_to_crop_map[atom_idx : atom_idx + atom_num] = np.arange(
+            crop_atom_idx, crop_atom_idx + atom_num
         )
-        crop_to_all_atom_map.append(np.arange(start, start + token["atom_num"]))
+        crop_atom_idx += atom_num
     crop_to_all_atom_map = np.concatenate(crop_to_all_atom_map, axis=0)
 
-    # Compute the connections edge index for covalent bonds
-    all_atom_to_crop_map = np.zeros(all_coords.shape[0], dtype=np.int64)
-    all_atom_to_crop_map[crop_to_all_atom_map.astype(np.int64)] = np.arange(
-        crop_to_all_atom_map.shape[0]
-    )
+    # Compute the connections edge index for covalent bonds inside the crop.
     connections_edge_index = []
     for connection in structure.bonds:
         if (connection["chain_1"] == connection["chain_2"]) and (
             connection["res_1"] == connection["res_2"]
         ):
             continue
-        connections_edge_index.append([connection["atom_1"], connection["atom_2"]])
-    if len(connections_edge_index) > 0:
+        atom_1 = original_atom_to_crop_map[connection["atom_1"]]
+        atom_2 = original_atom_to_crop_map[connection["atom_2"]]
+        if atom_1 >= 0 and atom_2 >= 0:
+            connections_edge_index.append((atom_1, atom_2))
+    if connections_edge_index:
         connections_edge_index = np.array(connections_edge_index, dtype=np.int64).T
-        connections_edge_index = all_atom_to_crop_map[connections_edge_index]
     else:
         connections_edge_index = np.empty((2, 0))
 
