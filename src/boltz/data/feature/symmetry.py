@@ -452,14 +452,17 @@ def get_chain_symmetries(cropped, max_n_symmetries=100):
         )
         crop_to_all_atom_map.append(np.arange(start, start + token["atom_num"]))
 
-    # Compute the symmetries between chains
+    # Filter symmetry candidates without changing the original atom or chain indices.
+    chain_mask = structure.mask
     swaps = []
     for i, chain in enumerate(structure.chains):
         start = chain_atom_idx[i]
         end = start + chain_atom_num[i]
-        if chain_in_crop[i]:
+        if chain_in_crop[i] and (chain_mask is None or chain_mask[i]):
             possible_swaps = []
             for j, chain2 in enumerate(structure.chains):
+                if chain_mask is not None and not chain_mask[j]:
+                    continue
                 start2 = chain_atom_idx[j]
                 end2 = start2 + chain_atom_num[j]
                 if (
