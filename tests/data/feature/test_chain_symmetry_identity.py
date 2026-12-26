@@ -1,4 +1,4 @@
-"""Regression tests for the original mapping under a bounded chain swap search."""
+"""Regressions for chain symmetry, crop indices, and covalent edges."""
 
 import itertools
 import random
@@ -52,7 +52,12 @@ def _crop(
     tokens = np.zeros(len(in_crop), dtype=Token)
     for field in ("asym_id", "atom_idx", "atom_num"):
         tokens[field] = chains[field][list(in_crop)]
-    structure = SimpleNamespace(chains=chains, atoms=atoms, bonds=np.zeros(0, BondV2))
+    structure = SimpleNamespace(
+        chains=chains,
+        atoms=atoms,
+        bonds=np.zeros(0, BondV2),
+        mask=np.ones(len(chains), dtype=bool),
+    )
     return SimpleNamespace(structure=structure, tokens=tokens)
 
 
@@ -147,6 +152,147 @@ def test_mixed_entities_different_atom_counts_and_group_metadata(
         ]
 
 
+@pytest.fixture
+def crop_with_masked_copy() -> SimpleNamespace:
+    """Supply a masked row before the source and a valid uncropped copy."""
+    crop = _crop((0, 0, 0, 1), (2, 2, 2, 2), (1, 3))
+    crop.structure.mask[0] = False
+    crop.structure.atoms["coords"] = [
+        (5, 0, 0),
+        (6, 0, 0),
+        (0, 0, 0),
+        (1, 0, 0),
+        (2, 0, 0),
+        (3, 0, 0),
+        (0, 2, 0),
+        (0, 0, 3),
+    ]
+    return crop
+
+
+@pytest.mark.usefixtures("preserve_random_state")
+def test_masked_chain_excluded_from_swaps_and_groups(
+    feature_helper: tuple[ModuleType, str], crop_with_masked_copy: SimpleNamespace
+) -> None:
+    """Filter by the original chain row and preserve atom and crop indices."""
+    module, candidate_key = feature_helper
+    crop = crop_with_masked_copy
+    crop.structure.atoms["is_present"][0] = False
+    crop.structure.bonds = np.array([(11, 13, 0, 1, 3, 7, 1)], dtype=BondV2)
+    features = module.get_chain_symmetries(crop)
+
+    anchor = (6, 8, 6, 8, 3, 3)
+    identity = ((2, 4, 2, 4, 1, 1), anchor)
+    uncropped = ((2, 4, 4, 6, 1, 2), anchor)
+    assert features[candidate_key] == [identity, uncropped]
+
+    random.seed(0)  # Sampling would select the uncropped copy at cap one.
+    assert module.get_chain_symmetries(crop, 1)[candidate_key] == [identity]
+
+    torch.testing.assert_close(
+        features["all_coords"], torch.tensor(crop.structure.atoms["coords"])
+    )
+    torch.testing.assert_close(
+        features["all_resolved_mask"],
+        torch.tensor([0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+    )
+    torch.testing.assert_close(
+        features["crop_to_all_atom_map"], torch.tensor([2.0, 3.0, 6.0, 7.0])
+    )
+
+    if candidate_key == "chain_swaps":
+        protein = const.chain_type_ids["PROTEIN"]
+        assert features["chain_symmetries"] == [
+            [(1, 2, 4, True, protein), (2, 4, 6, False, protein)],
+            [(3, 6, 8, True, protein)],
+        ]
+        torch.testing.assert_close(
+            features["connections_edge_index"], torch.tensor([[1], [3]])
+        )
+
+
+@pytest.mark.parametrize("reorder_chains", [False, True])
+def test_boltz2_connections_keep_covalent_bonds_inside_crop(
+    reorder_chains: bool,
+) -> None:
+    """Map both endpoints by original atom ID and preserve retained bond order."""
+    crop = _crop((0, 1, 2, 3), (2, 3, 2, 2), (1, 1, 3))
+    # Retain two one-atom residues and omit a third in the same chain.
+    crop.tokens["atom_num"][:2] = 1
+    crop.tokens["atom_idx"][1] = 3
+    crop.tokens["res_idx"][1:] = [1, 3]
+    crop.structure.mask[0] = False
+    crop.structure.bonds = np.array(
+        [
+            (11, 11, 0, 1, 2, 3, 1),  # Retained inter-residue bond to crop index 0.
+            (10, 13, 0, 3, 0, 8, 1),  # Masked chain at the first endpoint.
+            (13, 11, 3, 2, 8, 4, 1),  # Omitted residue at the second endpoint.
+            (13, 11, 3, 0, 7, 2, 1),  # Retained inter-chain bond to crop index 0.
+            (13, 13, 3, 3, 7, 8, 1),  # Same residue, even though both atoms are kept.
+            (12, 11, 0, 1, 5, 3, 1),  # Valid uncropped chain at the first endpoint.
+            (11, 13, 1, 3, 3, 8, 1),  # Another retained inter-chain bond.
+        ],
+        dtype=BondV2,
+    )
+
+    expected_backmap = [2.0, 3.0, 7.0, 8.0]
+    if reorder_chains:
+        order = [1, 3, 0, 2]
+        crop.structure.chains = crop.structure.chains[order]
+        crop.structure.mask = crop.structure.mask[order]
+        expected_backmap = [0.0, 1.0, 3.0, 4.0]
+
+    features = mol.get_chain_symmetries(crop)
+
+    torch.testing.assert_close(
+        features["crop_to_all_atom_map"], torch.tensor(expected_backmap)
+    )
+    torch.testing.assert_close(
+        features["connections_edge_index"], torch.tensor([[0, 2, 1], [1, 0, 3]])
+    )
+
+
+@pytest.mark.parametrize("with_bond", [False, True])
+def test_boltz2_connections_keep_empty_representation(with_bond: bool) -> None:
+    """Use the same empty tensor whether bonds are absent or all excluded."""
+    crop = _crop((0, 1), (2, 2), (0,))
+    if with_bond:
+        crop.structure.bonds = np.array([(10, 11, 0, 0, 1, 2, 1)], dtype=BondV2)
+
+    features = mol.get_chain_symmetries(crop)
+
+    torch.testing.assert_close(
+        features["connections_edge_index"], torch.empty((2, 0), dtype=torch.float64)
+    )
+
+
+def test_none_mask_keeps_all_chains_eligible(
+    feature_helper: tuple[ModuleType, str], crop_with_masked_copy: SimpleNamespace
+) -> None:
+    """An explicit None acts as an all-true mask in each producer."""
+    module, candidate_key = feature_helper
+    crop = crop_with_masked_copy
+    crop.structure.mask = None
+    features = module.get_chain_symmetries(crop)
+
+    anchor = (6, 8, 6, 8, 3, 3)
+    assert features[candidate_key] == [
+        ((2, 4, 0, 2, 1, 0), anchor),
+        ((2, 4, 2, 4, 1, 1), anchor),
+        ((2, 4, 4, 6, 1, 2), anchor),
+    ]
+    if candidate_key == "chain_swaps":
+        protein = const.chain_type_ids["PROTEIN"]
+        assert features["chain_symmetries"] == [
+            [
+                (0, 0, 2, False, protein),
+                (1, 2, 4, True, protein),
+                (2, 4, 6, False, protein),
+            ],
+            [(3, 6, 8, True, protein)],
+        ]
+
+
 @pytest.mark.usefixtures("preserve_random_state")
 def test_nonpositive_cap_preserves_existing_behavior(
     feature_helper: tuple[ModuleType, str],
@@ -161,19 +307,26 @@ def test_nonpositive_cap_preserves_existing_behavior(
         module.get_chain_symmetries(crop, -1)
 
 
-@pytest.mark.usefixtures("preserve_random_state")
-@pytest.mark.parametrize(
-    ("module", "consumer"),
-    [
-        pytest.param(symmetry, symmetry.minimum_lddt_symmetry_coords, id="boltz1-lddt"),
-        pytest.param(symmetry, symmetry.minimum_symmetry_coords, id="boltz1-rmsd"),
-        pytest.param(mol, mol.minimum_lddt_symmetry_coords, id="boltz2-lddt"),
-    ],
+@pytest.fixture(
+    params=[
+        pytest.param(
+            (symmetry, symmetry.minimum_lddt_symmetry_coords), id="boltz1-lddt"
+        ),
+        pytest.param((symmetry, symmetry.minimum_symmetry_coords), id="boltz1-rmsd"),
+        pytest.param((mol, mol.minimum_lddt_symmetry_coords), id="boltz2-lddt"),
+    ]
 )
+def matcher(request: pytest.FixtureRequest) -> tuple[ModuleType, Callable]:
+    """Supply each matcher with the producer of its input features."""
+    return request.param
+
+
+@pytest.mark.usefixtures("preserve_random_state")
 def test_matchers_can_choose_the_original_mapping(
-    module: ModuleType, consumer: Callable
+    matcher: tuple[ModuleType, Callable],
 ) -> None:
     """The original mapping uniquely matches six resolved asymmetric atoms."""
+    module, consumer = matcher
     crop = _crop((0, 0, 0), (2, 2, 2), (0, 1, 2))
     crop.structure.atoms["coords"] = [
         (0, 0, 0),
@@ -203,4 +356,41 @@ def test_matchers_can_choose_the_original_mapping(
     features["mol_type"] = torch.full((1, 3), const.chain_type_ids["PROTEIN"])
     matched, *_, resolved = consumer(coords, features, 0)
     torch.testing.assert_close(matched, coords, atol=1e-5, rtol=0)
+    assert resolved.all()
+
+
+@pytest.mark.parametrize(
+    "predicted_copy", [pytest.param(0, id="masked"), pytest.param(2, id="valid")]
+)
+def test_matchers_choose_eligible_target_geometry(
+    matcher: tuple[ModuleType, Callable],
+    crop_with_masked_copy: SimpleNamespace,
+    predicted_copy: int,
+) -> None:
+    """Only eligible geometry can win, including from outside the crop."""
+    module, consumer = matcher
+    crop = crop_with_masked_copy
+    features = {
+        key: [value] for key, value in module.get_chain_symmetries(crop).items()
+    }
+    features["amino_acids_symmetries"] = [[]]
+    features["ligand_symmetries"] = [[]]
+    features["atom_to_token"] = torch.eye(2).repeat_interleave(2, dim=0).unsqueeze(0)
+    features["mol_type"] = torch.full((1, 2), const.chain_type_ids["PROTEIN"])
+
+    # All three reference geometries have four resolved atoms with distinct
+    # distances to the in-crop anchor within the lDDT cutoff.
+    all_coords = torch.tensor(crop.structure.atoms["coords"]).reshape(4, 2, 3)
+    anchor = all_coords[3]
+    predicted = torch.cat((all_coords[predicted_copy], anchor)).unsqueeze(0)
+    expected = torch.cat((all_coords[2], anchor)).unsqueeze(0)
+    matched, *_, resolved = consumer(predicted, features, 0)
+
+    # Boltz-1 may return rigidly aligned coordinates.
+    torch.testing.assert_close(
+        torch.cdist(matched, matched),
+        torch.cdist(expected, expected),
+        atol=1e-5,
+        rtol=0,
+    )
     assert resolved.all()

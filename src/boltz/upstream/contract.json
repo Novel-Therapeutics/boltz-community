@@ -133,6 +133,18 @@
       "id": "csv-sequence-text-v1",
       "source": "data/parse/csv.py",
       "upstream_pr": "https://github.com/jwohlwend/boltz/pull/735"
+    },
+    {
+      "function": "boltz.data.feature.featurizerv2.process_token_features",
+      "id": "explicit-token-links-v1",
+      "source": "data/feature/featurizerv2.py",
+      "upstream_pr": "https://github.com/jwohlwend/boltz/pull/763"
+    },
+    {
+      "function": "boltz.data.feature.featurizerv2.process_token_features",
+      "id": "component-bond-labels-v1",
+      "source": "data/feature/featurizerv2.py",
+      "upstream_issue": "https://github.com/jwohlwend/boltz/issues/762"
     }
   ],
   "fork_files": {
@@ -184,6 +196,7 @@
     "_anthropic_engine/reference/boltz/model/modules/trunkv2.py": "6efdf74176e06237e7a0e601b534a0eb74addc60f42de56609930a2ec8d5dad9",
     "_anthropic_engine/reference/boltz/model/potentials/potentials.py": "1e4a79f1454e5a71ca5a3eb82fca5451a7dc2bed8a45df9f0a814f62a6219f38",
     "data/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "data/_component_bond_labels_v1.py": "59b79163d1b1ba4a28856b4366a3dbf5f8a5255d4634b0f6f0ae906710e99bd3",
     "data/chain_symmetry.py": "a8cf4b2697eefa1ea396e8e55d599f372849ef434c041cc117e028fd957c1cbd",
     "data/const.py": "d4cfbcf19e8791f298e8c90db6a723ddbf4ffa85fdc445e5ba1dea33fbbc74d5",
     "data/crop/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -191,9 +204,10 @@
     "data/crop/boltz.py": "6e5a0ff6f93a726288678cd9a0ed3821785ba2e488105bca6f1054a0b1034071",
     "data/crop/cropper.py": "0460e017035550fc8166f72a9c9c0fc87fc87d9d4d018099fca3306d07f81cae",
     "data/feature/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "data/feature/component_bond_labels.py": "8117b4b0ec0fd0ad00a6820672e63f5496718e528806307fb891e285104a86f5",
     "data/feature/featurizer.py": "ee9280aa9aeaf49f8906135195485b8b6803f390019386ab31dc8951e580c8b1",
-    "data/feature/featurizerv2.py": "fb8320b7adac423e3ea81d498dcb0540a8b41d6bfa6689d71d262942b6b1d316",
-    "data/feature/symmetry.py": "afb78c4eef6d2c673d50e6b32fcc9aceeecda0fa0ef437adaa02b0d8c6c054d9",
+    "data/feature/featurizerv2.py": "e4ec06f476951edb0f7d0ce5e50fb698595cf1b217c951b1e4c66fbacbbdf716",
+    "data/feature/symmetry.py": "4dbd3528d695d56dc03219f9bf8621cd76c07045695616e3ac3dff917d01f38b",
     "data/filter/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "data/filter/dynamic/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "data/filter/dynamic/date.py": "33d92cd4fcfda7433df7ec69a27aeebfefc51df351dc7bf7a17b7f35134c396a",
@@ -211,7 +225,7 @@
     "data/module/inferencev2.py": "445d629d3bc1b98aace90be32e492119d45f974b9391a25cb906ba819456efac",
     "data/module/training.py": "3cb37169803b78ea35c4cde94e98f1d75f542572b1be77407dae0e7230ab0245",
     "data/module/trainingv2.py": "ffb6fd31d7adc79ca091fef0bfc98c1e558bb4e91e1686e6dc1ec195351f142c",
-    "data/mol.py": "1c32c2db62a6ab310b422edeb194104a0e297ca8e891069843d37bc48dadb8cb",
+    "data/mol.py": "5823ab9032dbe23a3b7e3c8d90a06e2e42a8ea6415ae031cba6046447e272ae9",
     "data/msa/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "data/msa/mmseqs2.py": "99bf63ae7dbf1c283e0301c943f9e86490d02459efbe7d9b135b37a3a74bae0c",
     "data/pad.py": "3b808638e7394f016eb9678fee12a330822c96375f2e3f9526d5d07955c5c7cb",
