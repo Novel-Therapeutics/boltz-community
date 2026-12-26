@@ -225,7 +225,7 @@
     "data/module/inferencev2.py": "445d629d3bc1b98aace90be32e492119d45f974b9391a25cb906ba819456efac",
     "data/module/training.py": "3cb37169803b78ea35c4cde94e98f1d75f542572b1be77407dae0e7230ab0245",
     "data/module/trainingv2.py": "ffb6fd31d7adc79ca091fef0bfc98c1e558bb4e91e1686e6dc1ec195351f142c",
-    "data/mol.py": "fac1b8a0b186e30e1dda45416fd6ce74251bd031654281892b57ebd671dfa622",
+    "data/mol.py": "5823ab9032dbe23a3b7e3c8d90a06e2e42a8ea6415ae031cba6046447e272ae9",
     "data/msa/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "data/msa/mmseqs2.py": "99bf63ae7dbf1c283e0301c943f9e86490d02459efbe7d9b135b37a3a74bae0c",
     "data/pad.py": "3b808638e7394f016eb9678fee12a330822c96375f2e3f9526d5d07955c5c7cb",
