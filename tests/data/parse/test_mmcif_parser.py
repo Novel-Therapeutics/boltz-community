@@ -160,53 +160,6 @@ class TestInterfaceParsing:
         assert interfaces.tolist() == expected
 
 
-class TestEmptyCifParsing:
-    """Both mmCIF parsers must reject CIF files that contain no coordinate models."""
-
-    @pytest.fixture(autouse=True)
-    def _check_deps(self):
-        """Skip if gemmi or parser deps are missing."""
-        try:
-            import gemmi  # noqa: F401
-            from boltz.data.parse.mmcif import parse_mmcif  # noqa: F401
-        except ImportError as e:
-            pytest.skip(f"Cannot import parser deps: {e}")
-
-    def _empty_cif(self, tmp_path, name="empty.cif"):
-        """Write a minimal CIF with no coordinate models."""
-        cif_content = """\
-data_EMPTY
-_entry.id EMPTY
-_entity.id 1
-_entity.type polymer
-_entity.pdbx_description 'Empty test'
-"""
-        cif_path = tmp_path / name
-        cif_path.write_text(cif_content)
-        return cif_path
-
-    def test_parse_mmcif_raises_valueerror(self, tmp_path):
-        """CIF with no coordinate models raises ValueError, not IndexError."""
-        from boltz.data.parse.mmcif import parse_mmcif
-
-        cif_path = self._empty_cif(tmp_path)
-
-        with pytest.raises(ValueError, match="no models"):
-            parse_mmcif(str(cif_path))
-
-    def test_parse_mmcif_with_constraints_raises_valueerror(self, tmp_path):
-        """mmcif_with_constraints parser also guards against empty CIF."""
-        try:
-            from boltz.data.parse.mmcif_with_constraints import parse_mmcif as parse_mmcif_wc
-        except ImportError as e:
-            pytest.skip(f"Cannot import mmcif_with_constraints: {e}")
-
-        cif_path = self._empty_cif(tmp_path, name="empty_wc.cif")
-
-        with pytest.raises(ValueError, match="no models"):
-            parse_mmcif_wc(str(cif_path))
-
-
 class TestPdbTemplateParsing:
     """PDB template parsing should tolerate missing entity sequences."""
 
@@ -287,3 +240,273 @@ END
         assert parsed.sequences == {"A1": "A"}
         assert len(parsed.data.chains) == 1
         assert len(parsed.data.residues) == 1
+
+
+def _atom_cif(rows, *, include_label=True, include_alt=False):
+    """Build small PyMOL-style coordinate loops with no entity category."""
+    tags = [
+        "group_PDB",
+        "type_symbol",
+        "label_atom_id",
+        "label_comp_id",
+        "auth_asym_id",
+    ]
+    if include_label:
+        tags.append("label_asym_id")
+    tags.append("label_seq_id")
+    if include_alt:
+        tags.append("label_alt_id")
+    tags += ["Cartn_x", "Cartn_y", "Cartn_z"]
+    return (
+        "data_coordinates\n_refine.ls_d_res_high 2.25\nloop_\n"
+        + "\n".join(f"_atom_site.{tag}" for tag in tags)
+        + "\n"
+        + "\n".join(rows)
+        + "\n"
+    )
+
+
+@pytest.fixture(params=["mmcif", "mmcif_with_constraints"])
+def cif_parser(request):
+    if request.param == "mmcif":
+        from boltz.data.parse.mmcif import parse_mmcif
+    else:
+        from boltz.data.parse.mmcif_with_constraints import parse_mmcif
+    return parse_mmcif
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "",
+        "# comment only\n",
+        "data_header\n_entry.id HEADER\n",
+        _atom_cif(["HETATM O O HOH A A . 1 2 3"]),
+        _atom_cif(["ATOM H H ALA A A 1 1 2 3"]),
+    ],
+    ids=["empty", "comment", "header", "water", "hydrogen"],
+)
+def test_empty_coordinate_cif_has_source_path(tmp_path, cif_parser, contents):
+    path = tmp_path / "empty.cif"
+    path.write_text(contents)
+    with pytest.raises(ValueError, match="contains no models") as error:
+        cif_parser(str(path))
+    assert str(path) in str(error.value)
+
+
+@pytest.mark.parametrize("include_label", [True, False])
+def test_coordinate_block_and_missing_columns(tmp_path, cif_parser, include_label):
+    path = tmp_path / "pymol.cif"
+    label = " Label " if include_label else " "
+    rows = [
+        f"ATOM {element} {atom} ALA Auth{label}7 {x} 2 3"
+        for atom, element, x in [("N", "N", 1), ("CA", "C", 2), ("C", "C", 3)]
+    ]
+    path.write_text(
+        "data_header\n_refine.ls_d_res_high 99\n"
+        "data_empty\nloop_\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n"
+        + _atom_cif(rows, include_label=include_label)
+        + _DIMER_CIF
+    )
+
+    with pytest.warns(UserWarning, match="observed residues"):
+        parsed = cif_parser(str(path), mols={"ALA": _make_ala_mol()})
+
+    name = "Label" if include_label else "Auth"
+    assert parsed.info.resolution == 2.25
+    assert parsed.sequences == {name: "A"}
+    assert parsed.data.chains["name"].tolist() == [name]
+    assert len(parsed.data.ensemble) == 1
+    assert parsed.data.residues["is_present"].tolist() == [True]
+    np.testing.assert_allclose(
+        parsed.data.atoms["coords"][parsed.data.atoms["is_present"]],
+        [[1, 2, 3], [2, 2, 3], [3, 2, 3]],
+    )
+
+
+def _make_ion_mol():
+    """Offline one-atom ligand with a fixed reference coordinate."""
+    mol = Chem.MolFromSmiles("[Zn+2]")
+    mol.GetAtomWithIdx(0).SetProp("name", "ZN")
+    mol.GetAtomWithIdx(0).SetProp("leaving_atom", "0")
+    mol.AddConformer(Chem.Conformer(1))
+    return mol
+
+
+def test_minimal_cif_retains_distinct_ligand_subchain_and_alt_ids(tmp_path, cif_parser):
+    path = tmp_path / "ligand.cif"
+    path.write_text(
+        _atom_cif(
+            [
+                "ATOM C CA ALA A Prot 1 . 2 3 4",
+                "HETATM ZN ZN ZN B Lig . A 5 6 7",
+                "HETATM ZN ZN ZN B Lig . B 8 9 10",
+            ],
+            include_alt=True,
+        )
+    )
+    with pytest.warns(UserWarning, match="observed residues"):
+        parsed = cif_parser(
+            str(path), mols={"ALA": _make_ala_mol(), "ZN": _make_ion_mol()}
+        )
+
+    assert parsed.sequences == {"Prot": "A"}
+    assert parsed.data.chains["name"].tolist() == ["Prot", "Lig"]
+    assert parsed.data.residues["name"].tolist() == ["ALA", "ZN"]
+    assert len(parsed.data.ensemble) == 1
+    np.testing.assert_allclose(
+        parsed.data.atoms["coords"][parsed.data.atoms["is_present"]],
+        [[2, 3, 4], [5, 6, 7]],
+    )
+
+
+@pytest.mark.parametrize(
+    "rows, error_fragment",
+    [
+        (
+            ["HETATM ZN ZN ZN B First . 5 6 7", "HETATM ZN ZN ZN B Second . 8 9 10"],
+            "distinct author residue IDs",
+        ),
+        (
+            ["HETATM ZN ZN ZN B Lig . 5 6 7", "HETATM ZN ZN ZN B Lig . 8 9 10"],
+            "same alternate location",
+        ),
+        (
+            ["ATOM C CA ALA A Label 1 2 3 4", "HETATM ZN ZN ZN A Label . 5 6 7"],
+            "both polymer and nonpolymer",
+        ),
+    ],
+    ids=["merged-labels", "duplicate-null-id", "mixed-label"],
+)
+def test_ambiguous_metadata_has_path_and_remedy(
+    tmp_path, cif_parser, rows, error_fragment
+):
+    path = tmp_path / "ambiguous.cif"
+    path.write_text(_atom_cif(rows))
+    with pytest.raises(ValueError, match=error_fragment) as error:
+        cif_parser(str(path))
+    assert str(path) in str(error.value)
+
+
+@pytest.mark.parametrize("contents", ["", "HEADER    EMPTY TEMPLATE\nEND\n"])
+def test_empty_pdb_has_original_source_path(tmp_path, contents):
+    from boltz.data.parse.pdb import parse_pdb
+
+    path = tmp_path / "empty.pdb"
+    path.write_text(contents)
+    with pytest.raises(ValueError, match="contains no models") as error:
+        parse_pdb(str(path))
+    assert str(path) in str(error.value)
+
+
+def test_recovered_polymer_keeps_modified_residue(tmp_path, cif_parser):
+    from boltz.data import const
+
+    path = tmp_path / "modified.cif"
+    path.write_text(
+        _atom_cif(
+            [
+                "ATOM C CA ALA A X 1 1 2 3",
+                "HETATM C CA MSE A X 2 4 5 6",
+                "HETATM SE SE MSE A X 2 7 8 9",
+                "ATOM C CA ALA A X 3 10 11 12",
+            ]
+        )
+    )
+    # Build a named MET reference with no CCD assets.
+    met = Chem.RWMol()
+    for name in const.ref_atoms["MET"]:
+        index = met.AddAtom(Chem.Atom(name[0]))
+        met.GetAtomWithIdx(index).SetProp("name", name)
+
+    with pytest.warns(UserWarning, match="observed residues"):
+        parsed = cif_parser(
+            str(path), mols={"ALA": _make_ala_mol(), "MET": met.GetMol()}
+        )
+
+    assert parsed.sequences == {"X": "AXA"}
+    assert parsed.data.residues["name"].tolist() == ["ALA", "MET", "ALA"]
+    assert len(parsed.data.ensemble) == 1
+    met_start = parsed.data.residues[1]["atom_idx"]
+    sd = parsed.data.atoms[met_start + const.ref_atoms["MET"].index("SD")]
+    assert sd["is_present"]
+    np.testing.assert_allclose(sd["coords"], [7, 8, 9])
+
+
+def test_missing_author_residue_cells_use_distinct_label_numbers(tmp_path, cif_parser):
+    import gemmi
+
+    doc = gemmi.cif.read_string(_DIMER_CIF)
+    block = doc.sole_block()
+    atoms = block.get_mmcif_category("_atom_site.", raw=True)
+    # A and B have the same author chain, but distinct label residue numbers.
+    # The absent atom ID forces the file through coordinate normalization.
+    del atoms["id"]
+    atoms["auth_asym_id"] = ["Auth"] * 10
+    atoms["auth_comp_id"] = ["?"] * 10
+    atoms["auth_seq_id"] = ["?"] * 5 + ["."] * 5
+    atoms["label_seq_id"] = ["1"] * 5 + ["2"] * 5
+    block.set_mmcif_category("_atom_site.", atoms, raw=True)
+    path = tmp_path / "label-numbers.cif"
+    doc.write_file(str(path))
+
+    parsed = cif_parser(str(path), mols={"ALA": _make_ala_mol()})
+
+    assert parsed.sequences == {"A": "A", "B": "A"}
+    assert parsed.data.chains["name"].tolist() == ["A", "B"]
+    assert parsed.data.residues["is_present"].all()
+    assert parsed.data.atoms["is_present"].sum() == len(atoms["label_seq_id"])
+
+
+def test_distinct_labels_in_same_author_chain_are_typed_independently(
+    tmp_path, cif_parser
+):
+    path = tmp_path / "shared-author-chain.cif"
+    path.write_text(
+        _atom_cif(
+            [
+                "HETATM ZN ZN ZN A Lig 1 1 2 3",
+                "ATOM C CA ALA A Prot 2 4 5 6",
+            ]
+        )
+    )
+    with pytest.warns(UserWarning, match="observed residues"):
+        parsed = cif_parser(
+            str(path), mols={"ALA": _make_ala_mol(), "ZN": _make_ion_mol()}
+        )
+
+    assert parsed.sequences == {"Prot": "A"}
+    assert parsed.data.chains["name"].tolist() == ["Lig", "Prot"]
+    np.testing.assert_allclose(
+        parsed.data.atoms["coords"][parsed.data.atoms["is_present"]],
+        [[1, 2, 3], [4, 5, 6]],
+    )
+
+
+def test_empty_assembly_has_source_path(tmp_path, cif_parser):
+    import gemmi
+
+    document = gemmi.cif.read_string(_DIMER_CIF)
+    block = document.sole_block()
+    atoms = block.get_mmcif_category("_atom_site.", raw=True)
+    atoms["type_symbol"][5:] = ["H"] * 5
+    block.set_mmcif_category("_atom_site.", atoms, raw=True)
+    structure = gemmi.make_structure_from_block(block)
+    assembly = gemmi.Assembly("1")
+    assembly.author_determined = True
+    generator = gemmi.Assembly.Gen()
+    generator.subchains = ["B"]
+    operator = gemmi.Assembly.Operator()
+    operator.name = "1"
+    operator.type = "identity operation"
+    generator.operators.append(operator)
+    assembly.generators.append(generator)
+    structure.assemblies.append(assembly)
+    path = tmp_path / "empty-assembly.cif"
+    structure.make_mmcif_document().write_file(str(path))
+
+    parsed = cif_parser(str(path), mols={"ALA": _make_ala_mol()}, use_assembly=False)
+    assert parsed.data.chains["name"].tolist() == ["A", "B"]
+    with pytest.raises(ValueError, match="contains no models") as error:
+        cif_parser(str(path), mols={"ALA": _make_ala_mol()})
+    assert str(path) in str(error.value)

@@ -14,9 +14,13 @@ def parse_pdb(
     use_assembly: bool = True,
     compute_interfaces: bool = True,
 ) -> ParsedStructure:
+    structure = gemmi.read_structure(str(path))
+    if not len(structure) or structure[0].count_atom_sites() == 0:
+        msg = f"PDB file {path} contains no models"
+        raise ValueError(msg)
+
     with NamedTemporaryFile(suffix=".cif") as tmp_cif_file:
         tmp_cif_path = tmp_cif_file.name
-        structure = gemmi.read_structure(str(path))
         structure.setup_entities()
 
         subchain_counts, subchain_renaming = {}, {}

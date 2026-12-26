@@ -14,6 +14,7 @@ from sklearn.neighbors import KDTree
 
 from boltz.data import const
 from boltz.data.mol import load_molecules
+from boltz.data.parse._mmcif import _align_polymer_sequence, _prepare_mmcif
 from boltz.data.types import (
     AtomV2,
     BondV2,
@@ -844,23 +845,15 @@ def parse_polymer(  # noqa: C901, PLR0915, PLR0912
         If the alignment fails.
 
     """
-    # Ignore microheterogeneities (pick first)
-    sequence = [gemmi.Entity.first_mon(item) for item in sequence]
-
-    # Align full sequence to polymer residues
-    # This is a simple way to handle all the different numbering schemes
-    result = gemmi.align_sequence_to_polymer(
-        sequence,
-        polymer,
-        polymer_type,
-        gemmi.AlignmentScoring(),
+    sequence, alignment = _align_polymer_sequence(
+        sequence, polymer, polymer_type, chain_id
     )
 
     # Get coordinates and masks
     i = 0
     ref_res = set(const.tokens)
     parsed = []
-    for j, match in enumerate(result.match_string):
+    for j, match in enumerate(alignment):
         # Get residue name from sequence
         res_name = sequence[j]
 
@@ -1104,35 +1097,13 @@ def parse_mmcif(  # noqa: C901, PLR0915, PLR0912
     # set mols
     mols = {} if mols is None else mols
 
-    # Parse MMCIF input file
-    block = gemmi.cif.read(str(path))[0]
+    block, structure = _prepare_mmcif(path, use_assembly)
 
-    # Extract medatadata
+    # Extract metadata from the same block as the coordinates.
     deposit_date, release_date, revision_date = get_dates(block)
     resolution = get_resolution(block)
     method = get_method(block)
     temperature, ph = get_experiment_conditions(block)
-
-    # Load structure object
-    structure = gemmi.make_structure_from_block(block)
-
-    # Clean up the structure
-    structure.merge_chain_parts()
-    structure.remove_waters()
-    structure.remove_hydrogens()
-    structure.remove_alternative_conformations()
-    structure.remove_empty_chains()
-
-    # Expand assembly 1
-    if use_assembly and structure.assemblies:
-        how = gemmi.HowToNameCopiedChain.AddNumber
-        assembly_name = structure.assemblies[0].name
-        structure.transform_to_assembly(assembly_name, how=how)
-
-    # Guard against CIF files with no models (e.g. header-only entries)
-    if len(structure) == 0:
-        msg = f"CIF file {path} contains no models"
-        raise ValueError(msg)
 
     # Parse entities
     # Create mapping from subchain id to entity
