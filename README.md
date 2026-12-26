@@ -68,6 +68,8 @@ Version numbers below refer to boltz-community releases.
 
 **Training and fine-tuning**
 
+- Bounded chain symmetry searches could omit the original assignment. v2.16.1 preserves it in Boltz-1 and Boltz-2 ([#71](https://github.com/Novel-Therapeutics/boltz-community/pull/71), adapted from upstream [#765](https://github.com/jwohlwend/boltz/pull/765))
+- PAE validation and confidence supervision could use resolved-atom masks from a different diffusion sample. v2.16.1 aligns targets and masks with each symmetry-matched sample ([#72](https://github.com/Novel-Therapeutics/boltz-community/pull/72), adapted from upstream [#767](https://github.com/jwohlwend/boltz/pull/767))
 - The training-data Cα distance filter could reject valid protein chains containing nonstandard residues such as metal ions. Since v2.9.0, it checks only standard residues ([#576](https://github.com/jwohlwend/boltz/pull/576))
 - Boltz-1 training configurations pointed to a nonexistent model module. v2.15.1 corrects the module path ([#50](https://github.com/Novel-Therapeutics/boltz-community/pull/50), upstream [#726](https://github.com/jwohlwend/boltz/pull/726))
 - Fixed a possible stack overflow in training/validation data loading by bounding retries at 10 ([098d63f](https://github.com/Novel-Therapeutics/boltz-community/commit/098d63f))
@@ -137,6 +139,7 @@ Version numbers below refer to boltz-community releases.
 - Batched affinity diffusion with `--max_parallel_samples` capped at `--diffusion_samples_affinity`, replacing one sample per pass and yielding a reported roughly 5× speedup ([5103619](https://github.com/Novel-Therapeutics/boltz-community/commit/5103619))
 
 **Tests & CI:**
+- v2.16.1 adds offline chirality regression tests using deposited ligand coordinates, covering a false sulfur inversion, a genuine inversion, and carbon controls ([#74](https://github.com/Novel-Therapeutics/boltz-community/pull/74))
 - Fixed layer test fixtures leaking PyTorch gradient state into later tests ([#45](https://github.com/Novel-Therapeutics/boltz-community/pull/45))
 - **1,123 tests passed** on main commit [`7b82e26`](https://github.com/Novel-Therapeutics/boltz-community/commit/7b82e267560e22da8ec9c04ad7e715ca7a1b6a80) across the [CPU](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/50701704041) and [GPU](https://github.com/Novel-Therapeutics/boltz-community/actions/runs/50701704083) test suites.
 - GitHub Actions runs CPU tests on pushes to main and pull requests targeting main, and GPU tests on T4 runners on pushes to main
@@ -148,7 +151,7 @@ boltz-community builds on [Boltz](https://github.com/jwohlwend/boltz) by Jeremy 
 Thanks to everyone whose code, upstream PRs or reports are in this fork:
 
 - [Ryan Ho (@ryanhohoho)](https://github.com/ryanhohoho) contributed the original per-input RNG proposal and RNG-state capture and restore regression that record-v1 adapts. He reported MPS and Windows CUDA invariance checks for `record-v1` and investigated guided numerical drift and deterministic controls on a Windows RTX 3070 Ti. ([#57](https://github.com/Novel-Therapeutics/boltz-community/pull/57), [author's report](https://github.com/Novel-Therapeutics/boltz-community/pull/57#issuecomment-7650708989)) He also contributed the original implementation of multi-sample support for batched Boltz-2 structure inference, released in v2.16.0 ([#60](https://github.com/Novel-Therapeutics/boltz-community/pull/60)). He contributed the original ipSAE confidence reporting implementation ([#62](https://github.com/Novel-Therapeutics/boltz-community/pull/62)).
-- [@ss1738](https://github.com/ss1738) contributed the chiral restraint orientation correction for three-coordinate sulfur and phosphorus centers ([#59](https://github.com/Novel-Therapeutics/boltz-community/pull/59)).
+- [@ss1738](https://github.com/ss1738) contributed the chiral restraint orientation correction for three-coordinate sulfur and phosphorus centers and the deposited-ligand regression tests ([#59](https://github.com/Novel-Therapeutics/boltz-community/pull/59), [#74](https://github.com/Novel-Therapeutics/boltz-community/pull/74)).
 - [@zuhalsicim](https://github.com/zuhalsicim) contributed the [upstream pocket and contact constraint validation](https://github.com/jwohlwend/boltz/pull/758) adapted in this fork.
 - [@ZhiyuanChen](https://github.com/ZhiyuanChen) contributed the upstream chain symmetry identity fix, reported the PAE batch and symmetry-mask bugs, and contributed the upstream PAE patch adapted for validation and confidence supervision in this fork ([chain symmetry fix #765](https://github.com/jwohlwend/boltz/pull/765), [PAE report #766](https://github.com/jwohlwend/boltz/issues/766), [PAE patch #767](https://github.com/jwohlwend/boltz/pull/767)).
 - [@strawberryHunter](https://github.com/strawberryHunter): MSA deletion-feature correction
