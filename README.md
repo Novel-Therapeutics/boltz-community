@@ -87,7 +87,7 @@ Version numbers below refer to boltz-community releases.
 - Fixed atom name overflow (>4 chars) crashing large molecule processing ([#494](https://github.com/jwohlwend/boltz/issues/494))
 - Fixed null bytes in A3M files crashing MSA parsing ([#509](https://github.com/jwohlwend/boltz/issues/509))
 - Fixed bfloat16 dtype mismatch in potentials ([#625](https://github.com/jwohlwend/boltz/issues/625))
-- Fixed empty CIF files causing cryptic errors ([#641](https://github.com/jwohlwend/boltz/issues/641))
+- Minimal PyMOL-style mmCIF templates could fail to load when coordinate columns or entity tables were missing. Both mmCIF parsers now recover missing metadata and read the first block with coordinates. Empty CIF and PDB inputs report the original file path ([#77](https://github.com/Novel-Therapeutics/boltz-community/pull/77), upstream issue [#641](https://github.com/jwohlwend/boltz/issues/641), adapted from upstream PR [#776](https://github.com/jwohlwend/boltz/pull/776))
 - Fixed `boltz predict` exiting with code 0 when every input fails validation ([0df0383](https://github.com/Novel-Therapeutics/boltz-community/commit/0df0383))
 - Fixed affinity prediction crashing when structure prediction fails (covalent ligands, OOM); affected records are skipped with a warning ([#620](https://github.com/jwohlwend/boltz/issues/620), [#624](https://github.com/jwohlwend/boltz/issues/624))
 - Fixed Boltz-2 checkpoint loading crash due to extra `mse_rotational_alignment` kwarg ([#644](https://github.com/jwohlwend/boltz/issues/644))
@@ -154,6 +154,7 @@ Thanks to everyone whose code, upstream PRs or reports are in this fork:
 - [@ss1738](https://github.com/ss1738) contributed the chiral restraint orientation correction for three-coordinate sulfur and phosphorus centers and the deposited-ligand regression tests ([#59](https://github.com/Novel-Therapeutics/boltz-community/pull/59), [#74](https://github.com/Novel-Therapeutics/boltz-community/pull/74)).
 - [@zuhalsicim](https://github.com/zuhalsicim) contributed the [upstream pocket and contact constraint validation](https://github.com/jwohlwend/boltz/pull/758) adapted in this fork.
 - [@ZhiyuanChen](https://github.com/ZhiyuanChen) contributed the upstream chain symmetry identity fix, reported the PAE batch and symmetry-mask bugs, and contributed the upstream PAE patch adapted for validation and confidence supervision in this fork ([chain symmetry fix #765](https://github.com/jwohlwend/boltz/pull/765), [PAE report #766](https://github.com/jwohlwend/boltz/issues/766), [PAE patch #767](https://github.com/jwohlwend/boltz/pull/767)).
+- [Gayam Prasanna Kumar Reddy (@siddugayam)](https://github.com/siddugayam) contributed the [upstream mmCIF template parsing fix](https://github.com/jwohlwend/boltz/pull/776) adapted in this fork.
 - [@strawberryHunter](https://github.com/strawberryHunter): MSA deletion-feature correction
 - [@Kulraj69](https://github.com/Kulraj69): CSV MSA sequence parsing
 - [@shnksi](https://github.com/shnksi): mmCIF/PDB interface computation fix
