@@ -69,6 +69,7 @@ Version numbers below refer to boltz-community releases.
 **Training and fine-tuning**
 
 - During training and validation, chain symmetry matching could swap a kept chain for a dataset-masked copy. Boltz-1 and Boltz-2 now exclude masked chains while keeping valid uncropped copies eligible ([#76](https://github.com/Novel-Therapeutics/boltz-community/pull/76), adapted from upstream [#773](https://github.com/jwohlwend/boltz/pull/773)).
+- Boltz-2 could report a covalent bond to the first retained atom when the actual endpoint was outside the crop. The crop's bond metadata now includes only bonds whose endpoints both remain in the crop ([#80](https://github.com/Novel-Therapeutics/boltz-community/pull/80)).
 - Bounded chain symmetry searches could omit the original assignment. v2.16.1 preserves it in Boltz-1 and Boltz-2 ([#71](https://github.com/Novel-Therapeutics/boltz-community/pull/71), adapted from upstream [#765](https://github.com/jwohlwend/boltz/pull/765))
 - PAE validation and confidence supervision could use resolved-atom masks from a different diffusion sample. v2.16.1 aligns targets and masks with each symmetry-matched sample ([#72](https://github.com/Novel-Therapeutics/boltz-community/pull/72), adapted from upstream [#767](https://github.com/jwohlwend/boltz/pull/767))
 - The training-data Cα distance filter could reject valid protein chains containing nonstandard residues such as metal ions. Since v2.9.0, it checks only standard residues ([#576](https://github.com/jwohlwend/boltz/pull/576))
