@@ -562,16 +562,21 @@ def get_chain_symmetries(cropped, max_n_symmetries=100):
     else:
         connections_edge_index = np.empty((2, 0))
 
-    # Compute the symmetries between chains
+    # Filter symmetry candidates without changing the original atom or chain indices.
+    chain_mask = structure.mask
     symmetries = []
     swaps = []
     for i, chain in enumerate(structure.chains):
+        if chain_mask is not None and not chain_mask[i]:
+            continue
         start = chain_atom_idx[i]
         end = start + chain_atom_num[i]
 
         if chain_in_crop[i]:
             possible_swaps = []
             for j, chain2 in enumerate(structure.chains):
+                if chain_mask is not None and not chain_mask[j]:
+                    continue
                 start2 = chain_atom_idx[j]
                 end2 = start2 + chain_atom_num[j]
                 if (
