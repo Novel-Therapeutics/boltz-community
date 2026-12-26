@@ -68,6 +68,7 @@ Version numbers below refer to boltz-community releases.
 
 **Training and fine-tuning**
 
+- During training and validation, chain symmetry matching could swap a kept chain for a dataset-masked copy. Boltz-1 and Boltz-2 now exclude masked chains while keeping valid uncropped copies eligible ([#76](https://github.com/Novel-Therapeutics/boltz-community/pull/76), adapted from upstream [#773](https://github.com/jwohlwend/boltz/pull/773)).
 - Bounded chain symmetry searches could omit the original assignment. v2.16.1 preserves it in Boltz-1 and Boltz-2 ([#71](https://github.com/Novel-Therapeutics/boltz-community/pull/71), adapted from upstream [#765](https://github.com/jwohlwend/boltz/pull/765))
 - PAE validation and confidence supervision could use resolved-atom masks from a different diffusion sample. v2.16.1 aligns targets and masks with each symmetry-matched sample ([#72](https://github.com/Novel-Therapeutics/boltz-community/pull/72), adapted from upstream [#767](https://github.com/jwohlwend/boltz/pull/767))
 - The training-data Cα distance filter could reject valid protein chains containing nonstandard residues such as metal ions. Since v2.9.0, it checks only standard residues ([#576](https://github.com/jwohlwend/boltz/pull/576))
@@ -157,7 +158,8 @@ Thanks to everyone whose code, upstream PRs or reports are in this fork:
 - [@strawberryHunter](https://github.com/strawberryHunter): MSA deletion-feature correction
 - [@Kulraj69](https://github.com/Kulraj69): CSV MSA sequence parsing
 - [@shnksi](https://github.com/shnksi): mmCIF/PDB interface computation fix
-- [@SaifSyed08](https://github.com/SaifSyed08): chain modification/cyclic grouping and training configuration targets
+- [Gayam Prasanna Kumar Reddy (@siddugayam)](https://github.com/siddugayam) contributed the upstream fix that excludes dataset-masked chains from symmetry matching ([#773](https://github.com/jwohlwend/boltz/pull/773)).
+- [@SaifSyed08](https://github.com/SaifSyed08) contributed chain modification and cyclic grouping fixes and training configuration targets, and reported the dataset-masked chain symmetry bug ([#733](https://github.com/jwohlwend/boltz/issues/733)).
 - [Anthropic](https://github.com/anthropics/uplifting-biomolecular-modeling) and the upstream optimization-kit contributors: the original Boltz-2 optimization engine, FlashPairformer kernels and shared `opt_core` provider, released under Apache-2.0. Their copyright, licensing and third-party notices are preserved with the packaged engine.
 - [Richard Shuai (@richardshuai-ant)](https://github.com/richardshuai-ant): [initial public release](https://github.com/anthropics/uplifting-biomolecular-modeling/commit/f4f62fa6592ae4938d49b1757bea0cfeff9f468e) of Anthropic's model-optimization kits.
 - [@UniversalBasicInc](https://github.com/UniversalBasicInc): Intel GPU support
