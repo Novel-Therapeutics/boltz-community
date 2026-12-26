@@ -136,6 +136,7 @@ def test_explicit_still_wins_for_verified_component():
         "missing_edge",
         "wrong_edge_type",
         "missing_token_row",
+        "extra_token_row",
         "wrong_token_type",
     ],
 )
@@ -171,6 +172,9 @@ def test_ineligible_or_incomplete_graph_retains_legacy_last_write(problem):
         data.structure.bonds["type"][0] = DOUBLE - 1
     elif problem == "missing_token_row":
         data.bonds = data.bonds[1:]
+    elif problem == "extra_token_row":
+        # Three double rows exceed the two raw edges, even though none are missing.
+        data.bonds = np.append(data.bonds, data.bonds[-2:-1])
     elif problem == "wrong_token_type":
         data.bonds["type"][0] = DOUBLE
     _assert_planes(data, DOUBLE)
