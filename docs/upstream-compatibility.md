@@ -60,6 +60,26 @@ or interrupted attempt. Native `boltz predict` uses its usual resume behavior
 in a separate directory. Pass `--out_dir` before the `--` stock-argument separator.
 The engine checks each seed in a worker call for a distinct output path.
 
+## Explicit covalent links in Boltz-2
+
+The shared Boltz-2 featurizer preserves explicit covalent links when ordinary
+atom bonds project onto the same token pair. The explicit type wins in either
+endpoint orientation, including when different atoms map to one token. YAML
+parsing already appends explicit links after ordinary bonds. The correction
+protects reordered and externally constructed bond rows too.
+
+This uses the explicit-versus-ordinary distinction from ZhiyuanChen's
+[upstream PR #763](https://github.com/jwohlwend/boltz/pull/763). Ordinary
+rows, including ordinary token diagonals, retain their last-write projection.
+The binary token-bond feature continues to record pair presence.
+
+Native Boltz-2 and all integrated engine modes use this projection for structure
+and affinity inputs. Native training uses it as well. The engine contract records
+`explicit-token-links-v1` and verifies the changed source. Record the new source
+identity in prediction manifests even for inputs with identical feature tensors.
+Historical receipts retain their original source identity and cannot be reused
+as corrected-source predictions.
+
 ## Compatibility boundary and tradeoffs
 
 The integration verifies its packaged engine and numerical source against an
@@ -379,6 +399,7 @@ for the supported contract, receipts and limits.
 
 The fork source inventory includes these native additions. Immutable original
 reference files and numerical hashes remain retained, together with the
-`msa-deletions-v1` and `csv-sequence-text-v1` corrections. Historical source/runtime
-receipts remain evidence for their original implementation; they must not be
-relabelled as record-v1 predictions or reused as corrected-source validation.
+`msa-deletions-v1`, `csv-sequence-text-v1` and `explicit-token-links-v1`
+corrections. Historical source/runtime receipts remain evidence for their
+original implementation. Validate record-v1 and corrected-source behavior with
+receipts from the corresponding source and runtime.

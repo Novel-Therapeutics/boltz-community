@@ -814,14 +814,24 @@ def process_token_features(  # noqa: C901, PLR0915, PLR0912
     tok_to_idx = {tok["token_idx"]: idx for idx, tok in enumerate(token_data)}
     bonds = torch.zeros(num_tokens, num_tokens, dtype=torch.float)
     bonds_type = torch.zeros(num_tokens, num_tokens, dtype=torch.long)
+    covalent_type = const.bond_type_ids["COVALENT"] + 1
+    explicit_pairs = []
     for token_bond in token_bonds:
         token_1 = tok_to_idx[token_bond["token_1"]]
         token_2 = tok_to_idx[token_bond["token_2"]]
         bonds[token_1, token_2] = 1
         bonds[token_2, token_1] = 1
         bond_type = token_bond["type"]
+        if bond_type == covalent_type:
+            explicit_pairs.append((token_1, token_2))
         bonds_type[token_1, token_2] = bond_type
         bonds_type[token_2, token_1] = bond_type
+
+    # Reapply explicit connections after ordinary rows have been projected.
+    # Multiple atom bonds can map to the same token pair, including a diagonal.
+    for token_1, token_2 in explicit_pairs:
+        bonds_type[token_1, token_2] = covalent_type
+        bonds_type[token_2, token_1] = covalent_type
 
     bonds = bonds.unsqueeze(-1)
 

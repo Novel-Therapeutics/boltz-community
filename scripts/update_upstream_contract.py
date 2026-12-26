@@ -72,6 +72,12 @@ def main():
             "source": "data/parse/csv.py",
             "upstream_pr": "https://github.com/jwohlwend/boltz/pull/735",
         },
+        {
+            "id": "explicit-token-links-v1",
+            "function": "boltz.data.feature.featurizerv2.process_token_features",
+            "source": "data/feature/featurizerv2.py",
+            "upstream_pr": "https://github.com/jwohlwend/boltz/pull/763",
+        },
     ]
     contract_path.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n")
     print("Recorded integrated engine, assets and fork source identities")
