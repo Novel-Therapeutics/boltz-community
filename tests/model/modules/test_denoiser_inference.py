@@ -462,7 +462,17 @@ def run_fk_schedule(monkeypatch):
     # Fix the realized noise while leaving the native schedule and variance in use.
     monkeypatch.setattr(torch, "randn", lambda *a, **kw: torch.zeros(*a, **kw))
 
-    def run(denoised_chunks, selections, *, batch, cap, contact, interval, **schedule):
+    def run(
+        denoised_chunks,
+        selections,
+        *,
+        batch,
+        cap,
+        contact,
+        interval,
+        padded=False,
+        **schedule,
+    ):
         sampler = AtomDiffusion(
             score_model_args={"token_s": 1},
             sigma_data=1,
@@ -475,10 +485,13 @@ def run_fk_schedule(monkeypatch):
         choices = iter(selections)
         weights = []
         noisy_chunks = []
+        atom_mask = torch.nn.functional.pad(torch.ones(batch, 2), (0, int(padded)))
 
         def denoise(coords, sigma, network_condition_kwargs):
             noisy_chunks.append((coords.clone(), sigma))
-            return _fk_coords(next(chunks))
+            return torch.nn.functional.pad(
+                _fk_coords(next(chunks)), (0, 0, 0, int(padded)), value=1.0
+            )
 
         def multinomial(probabilities, num_samples, replacement):
             selection = torch.tensor(next(choices))
@@ -491,7 +504,7 @@ def run_fk_schedule(monkeypatch):
         monkeypatch.setattr(torch, "multinomial", multinomial)
         with torch.inference_mode():
             output = sampler.sample(
-                torch.ones(batch, 2),
+                atom_mask,
                 multiplicity=1,
                 max_parallel_samples=cap,
                 steering_args=dict(
@@ -548,7 +561,10 @@ def test_fk_first_energy_at_final_step(
     torch.testing.assert_close(output, _fk_coords([0.5, 0.125]))
 
 
-def test_fk_churn_retains_ancestor_energies_and_guidance_correction(run_fk_schedule):
+@pytest.mark.parametrize("padded", [False, True], ids=["all-valid", "padded"])
+def test_fk_churn_retains_ancestor_energies_and_guidance_correction(
+    run_fk_schedule, padded
+):
     output, weights, noisy_chunks = run_fk_schedule(
         [[1.0, 1.5, 2.0], [2.25, 1.5, 2.5], [2.5, 1.75, 2.0]],
         [[[2, 0, 2]], [[2, 1, 0]], [[1]]],
@@ -556,6 +572,7 @@ def test_fk_churn_retains_ancestor_energies_and_guidance_correction(run_fk_sched
         cap=3,
         contact=True,
         interval=1,
+        padded=padded,
         num_sampling_steps=3,
         sigma_min=0.25,
         gamma_min=0,
@@ -568,12 +585,15 @@ def test_fk_churn_retains_ancestor_energies_and_guidance_correction(run_fk_sched
     # Step one starts from their guided coordinates, advanced to sigma 0.625.
     first_parents = [2.0, 1.0, 2.0]
     first_step_fraction = 1 - 0.625 / 1.2
+    next_coords = noisy_chunks[1][0]
+    assert next_coords.shape == (3, 2 + int(padded), 3)
     torch.testing.assert_close(
-        noisy_chunks[1][0], _fk_coords(first_parents) * (0.9 * first_step_fraction)
+        next_coords[:, :2], _fk_coords(first_parents) * (0.9 * first_step_fraction)
     )
 
     # The two opposite guidance vectors contribute a correction of minus the
     # squared x shift / variance. The amplitudes make it differ across parents.
+    # The padded slot adds the same correction for every parent.
     shifts = 0.1 * torch.tensor(first_parents) * first_step_fraction
     correction = -shifts.square() / (0.75**2 - 0.625**2)
     logits = [
@@ -584,7 +604,7 @@ def test_fk_churn_retains_ancestor_energies_and_guidance_correction(run_fk_sched
     ]
     for actual, expected in zip(weights, logits):
         torch.testing.assert_close(actual, expected.softmax(dim=0)[None, :])
-    torch.testing.assert_close(output, _fk_coords([1.75]))
+    torch.testing.assert_close(output[:, :2], _fk_coords([1.75]))
 
 
 @pytest.mark.parametrize("cap", [1, 4, 9])

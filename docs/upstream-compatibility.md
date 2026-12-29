@@ -11,6 +11,19 @@ The engine records this reviewed input correction as `msa-deletions-v1`; its
 reference numerical modules remain pinned. Historical prediction comparisons
 below predate this input correction and do not qualify the corrected inputs.
 
+Native Boltz-1 and Boltz-2 diffusion sampling now computes the centroid using
+only valid atoms. The packaged Anthropic engine continues to use its pinned
+reference sampler. Even a single native record can contain padded atom slots, so
+fixed-seed predictions and metrics from sampled validation can change. The
+centering helper assumes finite coordinates and at least one valid atom per
+sample. An all-zero mask produces a zero denominator, and NaNs in padded slots
+can propagate.
+Historical results retain their recorded source identities. Use the earlier
+release to reproduce its centering behavior. Thanks to
+[@ZhiyuanChen](https://github.com/ZhiyuanChen) for the
+[report](https://github.com/jwohlwend/boltz/issues/777) and
+[upstream fix](https://github.com/jwohlwend/boltz/pull/778).
+
 The engine, worker, optimization levers and required reference numerical source
 are included in the boltz-community distribution. Install the separately distributed
 `opt_core` provider using the pinned checkout's `common/opt_core` instructions in

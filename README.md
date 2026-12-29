@@ -39,6 +39,7 @@ Version numbers below refer to boltz-community releases.
 
 **Model inputs, sampling and physical constraints**
 
+- Unreleased. Native Boltz-1 and Boltz-2 diffusion center coordinates using only valid atoms. Fixed-seed results can change even for a single padded record. Thanks to [@ZhiyuanChen](https://github.com/ZhiyuanChen) for the [report](https://github.com/jwohlwend/boltz/issues/777) and [upstream fix](https://github.com/jwohlwend/boltz/pull/778).
 - v2.16.2 preserves explicit Boltz-2 covalent links when ordinary bonds project to the same token pair, regardless of bond order ([#78](https://github.com/Novel-Therapeutics/boltz-community/pull/78), informed by upstream [#763](https://github.com/jwohlwend/boltz/pull/763)).
 - v2.16.2 preserves the historical Boltz-2 bond label for 63 verified modified polymer components regardless of internal bond order. Other or mismatched components keep the existing behavior ([#79](https://github.com/Novel-Therapeutics/boltz-community/pull/79)).
 - Short guided native Boltz-2 runs without churn could crash when the first Feynman–Kac (FK) update occurred after diffusion step zero. v2.16.0 initializes the FK weights from the first recorded energy ([#67](https://github.com/Novel-Therapeutics/boltz-community/pull/67))

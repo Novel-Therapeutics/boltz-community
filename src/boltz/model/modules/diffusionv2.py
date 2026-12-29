@@ -12,8 +12,8 @@ from torch import nn
 from torch.nn import Module
 
 import boltz.model.layers.initialize as init
-from boltz.model.layers import denoiser_inference
 from boltz.data import const
+from boltz.model.layers import denoiser_inference
 from boltz.model.loss.diffusionv2 import (
     smooth_lddt_loss,
     weighted_rigid_align,
@@ -28,6 +28,7 @@ from boltz.model.modules.transformersv2 import (
 )
 from boltz.model.modules.utils import (
     LinearNoBias,
+    center,
     center_random_augmentation,
     compute_random_augmentation,
     default,
@@ -413,23 +414,16 @@ class AtomDiffusion(Module):
         init_sigma = sigmas[0]
         atom_coords = init_sigma * torch.randn(shape, device=self.device)
         token_repr = None
-        atom_coords_denoised = None
 
         # gradually denoise
         for step_idx, (sigma_tm, sigma_t, gamma) in enumerate(sigmas_and_gammas):
             random_R, random_tr = compute_random_augmentation(
                 atom_coords.shape[0], device=atom_coords.device, dtype=atom_coords.dtype
             )
-            atom_coords = atom_coords - atom_coords.mean(dim=-2, keepdims=True)
+            atom_coords = center(atom_coords, atom_mask)
             atom_coords = (
                 torch.einsum("bmd,bds->bms", atom_coords, random_R) + random_tr
             )
-            if atom_coords_denoised is not None:
-                atom_coords_denoised -= atom_coords_denoised.mean(dim=-2, keepdims=True)
-                atom_coords_denoised = (
-                    torch.einsum("bmd,bds->bms", atom_coords_denoised, random_R)
-                    + random_tr
-                )
             if (
                 steering_args["physical_guidance_update"]
                 or steering_args["contact_guidance_update"]
